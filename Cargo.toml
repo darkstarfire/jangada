@@ -2,7 +2,7 @@
 name = "jangada"
 # Jangada, o navegador do Glove OS: o motor do WebKitGTK (o do sistema, atualizado pela
 # distribuição) dentro de uma janela do glove-ui (o kit gráfico do Glove, submódulo ui/).
-version = "2.2.1"
+version = "2.2.2"
 edition = "2024"
 rust-version = "1.89"
 license = "GPL-3.0-or-later"

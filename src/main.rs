@@ -180,6 +180,40 @@ mod tests {
     use super::*;
 
     /// Todo texto com tr! tem a tradução em locales/en.po.
+    /// The list of the focus: bookmarks first, then the sites with the most pages in the
+    /// history (each site once), "switch to tab" only for another tab, the searches under
+    /// their title, and the arrows skip that title.
+    #[test]
+    fn lista_do_foco_como_no_firefox() {
+        let fav = vec![("Telegram".to_string(), "https://web.telegram.org/a/".to_string())];
+        let hist: Vec<(String, String)> = [
+            ("Caixa", "https://mail.google.com/mail/u/0/#inbox"),
+            ("Notícia", "https://g1.globo.com/a"),
+            ("Outra", "https://mail.google.com/mail/u/0/#sent"),
+            ("Tele", "https://web.telegram.org/a/#123"),
+            ("Mais", "https://mail.google.com/mail/u/0/#all"),
+        ]
+        .iter()
+        .map(|(t, u)| (t.to_string(), u.to_string()))
+        .collect();
+        let abas = vec!["https://g1.globo.com/b".to_string(), "https://web.telegram.org/a/#9".to_string()];
+        let buscas = vec!["tiggo 2014".to_string(), "clover".to_string()];
+        let v = lista_do_foco(&fav, &hist, &abas, 0, &buscas);
+        let sites: Vec<(&str, Sug)> = v.iter().take(3).map(|(t, _, k)| (t.as_str(), *k)).collect();
+        // Telegram (bookmark, open in tab 1), then Gmail (3 pages), then g1 (open in the
+        // current tab: no switch).
+        assert_eq!(sites, vec![("Telegram", Sug::Aba(1)), ("Caixa", Sug::Site), ("Notícia", Sug::Site)]);
+        assert_eq!(v[3].2, Sug::Titulo);
+        assert_eq!((v[4].0.as_str(), v[4].2), ("tiggo 2014", Sug::Busca));
+        assert_eq!(v.last().unwrap().2, Sug::Limpar);
+        let pular = |i: usize| v[i].2 == Sug::Titulo;
+        assert_eq!(linha_seguinte(Some(2), v.len(), true, &pular), Some(4));
+        assert_eq!(linha_seguinte(Some(4), v.len(), false, &pular), Some(2));
+        assert_eq!(linha_seguinte(Some(0), v.len(), false, &pular), None);
+        // Nothing saved: no list.
+        assert!(lista_do_foco(&[], &[], &[], 0, &[]).is_empty());
+    }
+
     #[test]
     fn todos_os_textos_traduzidos() {
         let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -356,9 +390,11 @@ struct Navegador {
     sugestoes_de: Option<String>,
     sugestao_sel: Option<usize>,
     sugestao_area: Option<Rect>,
-    /// A lista mostra as buscas recentes (o campo acabou de ganhar o cursor, sem nada
-    /// digitado ainda), como no Safari.
+    /// A lista é a do foco (o campo acabou de ganhar o cursor, sem nada digitado ainda),
+    /// como no Firefox: os sites do topo, as abas abertas e as buscas recentes.
     sugestoes_buscas: bool,
+    /// O que é cada linha da lista do foco (vazia na lista do que foi digitado).
+    sugestoes_tipo: Vec<Sug>,
     buscas: Vec<String>,
     /// O histórico inteiro (para as sugestões; a lista do menu é só dos últimos).
     recentes_todos: Vec<(String, String)>,
@@ -1047,14 +1083,21 @@ impl Navegador {
             let escolhida = self
                 .sugestao_area
                 .filter(|r| r.contains((px, py)))
-                .and_then(|r| sugestao_na_altura(py - r.y, self.sugestoes.len()))
-                .and_then(|i| self.sugestoes.get(i))
-                .map(|(_, u)| u.clone());
-            if let Some(u) = escolhida {
+                .and_then(|r| sugestao_na_altura(py - r.y, self.sugestoes.len()));
+            if let Some(i) = escolhida {
+                // Even on the title line, the page under the list does not get the click.
                 self.na_sugestao = true;
-                self.carregar(&u);
+                match self.sugestoes_tipo.get(i).copied() {
+                    Some(Sug::Titulo) => {}
+                    Some(Sug::Aba(j)) => self.mudar(j),
+                    _ => {
+                        let u = self.sugestoes[i].1.clone();
+                        self.carregar(&u);
+                    }
+                }
                 self.barra_foco = false;
                 self.sugestoes.clear();
+                self.sugestoes_tipo.clear();
                 self.sugestoes_de = None;
                 self.sugestao_sel = None;
             }
@@ -1088,26 +1131,27 @@ impl Navegador {
             let digitado = self.barra.trim().to_string();
             if enter {
                 // a lista e a escolha ficam como estavam
-            } else if self.barra_foco && !self.barra_mexida && !self.buscas.is_empty() {
-                // Acabou de clicar no campo: as buscas recentes (e Limpar, no fim).
+            } else if self.barra_foco && !self.barra_mexida {
+                // Acabou de clicar no campo (mesmo com o endereço da página nele): os sites do
+                // topo, as abas abertas e as buscas recentes, como no Firefox.
                 if !self.sugestoes_buscas {
-                    self.sugestoes = self.buscas.iter().take(10).map(|b| (b.clone(), b.clone())).collect();
-                    self.sugestoes.push((tr!("Limpar Buscas Recentes").to_string(), LIMPAR_BUSCAS.to_string()));
+                    let abas: Vec<String> = self.abas.iter().map(|a| a.p.borrow().url.clone()).collect();
+                    let lista = lista_do_foco(&self.favoritos, &self.recentes_todos, &abas, self.atual, &self.buscas);
+                    self.sugestoes = lista.iter().map(|(t, u, _)| (t.clone(), u.clone())).collect();
+                    self.sugestoes_tipo = lista.into_iter().map(|l| l.2).collect();
                     self.sugestoes_buscas = true;
                     self.sugestoes_de = None;
                     self.sugestao_sel = None;
                 }
                 let baixo = ui.keys().iter().filter(|k| k.key == glove_ui::ui::Key::Down).count();
                 let cima = ui.keys().iter().filter(|k| k.key == glove_ui::ui::Key::Up).count();
-                let n = self.sugestoes.len();
+                // The arrows skip the title line ("Pesquisas recentes").
+                let pular = |i: usize| self.sugestoes_tipo.get(i) == Some(&Sug::Titulo);
                 for _ in 0..baixo {
-                    self.sugestao_sel = Some(self.sugestao_sel.map_or(0, |i| (i + 1).min(n - 1)));
+                    self.sugestao_sel = linha_seguinte(self.sugestao_sel, self.sugestoes.len(), true, &pular);
                 }
                 for _ in 0..cima {
-                    self.sugestao_sel = match self.sugestao_sel {
-                        Some(0) | None => None,
-                        Some(i) => Some(i - 1),
-                    };
+                    self.sugestao_sel = linha_seguinte(self.sugestao_sel, self.sugestoes.len(), false, &pular);
                 }
             } else if self.barra_foco && !digitado.is_empty() && self.barra_mexida {
                 self.sugestoes_buscas = false;
@@ -1119,6 +1163,7 @@ impl Navegador {
                         self.sugestao_sel = None;
                     }
                     self.sugestoes = new;
+                    self.sugestoes_tipo.clear();
                     self.sugestoes_de = Some(digitado.clone());
                 }
                 // As setas escolhem uma sugestão (o campo de uma linha não as usa).
@@ -1138,18 +1183,23 @@ impl Navegador {
                 }
             } else {
                 self.sugestoes.clear();
+                self.sugestoes_tipo.clear();
                 self.sugestoes_de = None;
                 self.sugestao_sel = None;
                 self.sugestoes_buscas = false;
             }
             if enter {
-                let t = match self.sugestao_sel.and_then(|i| self.sugestoes.get(i)) {
-                    Some((_, u)) => u.clone(),
-                    None => self.barra.clone(),
-                };
-                self.carregar(&t);
+                match self.sugestao_sel.map(|i| (self.sugestoes_tipo.get(i).copied(), self.sugestoes.get(i).cloned())) {
+                    Some((Some(Sug::Aba(j)), _)) => self.mudar(j),
+                    Some((_, Some((_, u)))) => self.carregar(&u),
+                    _ => {
+                        let t = self.barra.clone();
+                        self.carregar(&t);
+                    }
+                }
                 self.barra_foco = false;
                 self.sugestoes.clear();
+                self.sugestoes_tipo.clear();
                 self.sugestoes_de = None;
                 self.sugestao_sel = None;
             }
@@ -2746,6 +2796,102 @@ fn fr_sugestao_w(w: f32) -> f32 {
 /// O item "Limpar Buscas Recentes" da lista da barra (não é um endereço).
 const LIMPAR_BUSCAS: &str = "jangada:limpar-buscas";
 
+/// What a line of the list of the focus is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Sug {
+    /// A site to open.
+    Site,
+    /// A site already open in this tab ("Mudar para aba").
+    Aba(usize),
+    /// The title over the searches ("Pesquisas recentes"): not chosen.
+    Titulo,
+    Busca,
+    Limpar,
+}
+
+/// The list the address bar shows as soon as it gets the cursor, as in Firefox: the top sites
+/// (the bookmarks, which are also the shortcuts of the home page, then the sites with the most
+/// pages in the history), "Mudar para aba" on the ones open in another tab, and the recent
+/// searches. Each line: (text, address, kind).
+fn lista_do_foco(favoritos: &[(String, String)], historico: &[(String, String)], abas: &[String], atual: usize, buscas: &[String]) -> Vec<(String, String, Sug)> {
+    const SITES: usize = 6;
+    let mut topo: Vec<(String, String)> = Vec::new();
+    let ja_tem = |topo: &[(String, String)], u: &str| topo.iter().any(|(_, x)| site(x) == site(u));
+    for (t, u) in favoritos {
+        if topo.len() >= SITES {
+            break;
+        }
+        if !site(u).is_empty() && !ja_tem(&topo, u) {
+            topo.push((t.clone(), u.clone()));
+        }
+    }
+    if topo.len() < SITES {
+        // (site, pages of it in the history, where its newest page is): the history keeps
+        // each address once, newest first.
+        let mut conta: Vec<(String, usize, usize)> = Vec::new();
+        for (i, (_, u)) in historico.iter().enumerate() {
+            let s = site(u);
+            if s.is_empty() {
+                continue;
+            }
+            match conta.iter_mut().find(|c| c.0 == s) {
+                Some(c) => c.1 += 1,
+                None => conta.push((s, 1, i)),
+            }
+        }
+        conta.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
+        for (_, _, i) in conta {
+            if topo.len() >= SITES {
+                break;
+            }
+            let (t, u) = &historico[i];
+            if !ja_tem(&topo, u) {
+                topo.push((t.clone(), u.clone()));
+            }
+        }
+    }
+    let mut v: Vec<(String, String, Sug)> = Vec::new();
+    for (t, u) in topo {
+        let aba = abas.iter().enumerate().find(|(j, a)| *j != atual && site(a) == site(&u)).map(|(j, _)| j);
+        let t = if t.is_empty() { site(&u) } else { t };
+        v.push((t, u, aba.map_or(Sug::Site, Sug::Aba)));
+    }
+    if !buscas.is_empty() {
+        v.push((tr!("Pesquisas recentes").to_string(), String::new(), Sug::Titulo));
+        for b in buscas.iter().take(5) {
+            v.push((b.clone(), b.clone(), Sug::Busca));
+        }
+        v.push((tr!("Limpar Buscas Recentes").to_string(), LIMPAR_BUSCAS.to_string(), Sug::Limpar));
+    }
+    v
+}
+
+/// The line the arrows go to (down or up) from `sel`, skipping the lines `pular` says;
+/// up from the first: none (back to the field).
+fn linha_seguinte(sel: Option<usize>, n: usize, baixo: bool, pular: &dyn Fn(usize) -> bool) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    if baixo {
+        let mut i = sel.map_or(0, |i| i + 1);
+        while i < n && pular(i) {
+            i += 1;
+        }
+        if i < n { Some(i) } else { sel }
+    } else {
+        let mut i = sel?;
+        loop {
+            if i == 0 {
+                return None;
+            }
+            i -= 1;
+            if !pular(i) {
+                return Some(i);
+            }
+        }
+    }
+}
+
 fn sugestao_na_altura(y: f32, n: usize) -> Option<usize> {
     let i = ((y - 4.0) / 26.0).floor();
     (i >= 0.0 && (i as usize) < n).then_some(i as usize)
@@ -2973,6 +3119,93 @@ impl Navegador {
     /// The little window of the puzzle piece, under it (over the page): each extension
     /// installed with its icon and name (a click opens it, as its button does), the options
     /// and the pin that puts its button on the bar; and Manage Extensions.
+    /// A line of the list of the focus: a site (its icon, the title and the address, or
+    /// "Mudar para aba" when it is open in another tab), the title over the searches, a
+    /// search (with the little clock) or Limpar.
+    fn linha_do_foco(&self, ui: &mut Ui, linha: Rect, i: usize, titulo: &str, url: &str, ativa: bool) {
+        let tipo = self.sugestoes_tipo.get(i).copied().unwrap_or(Sug::Site);
+        let cinza = if ativa { Color::WHITE } else { rgba(130, 130, 136, 255) };
+        let cor = if ativa { Color::WHITE } else { tinta() };
+        let x = linha.x + 8.0;
+        let base = linha.y + 16.0;
+        match tipo {
+            Sug::Titulo => {
+                ui.fonts.draw(ui.c, titulo, x, base + 1.0, 11.0, false, rgba(120, 120, 126, 255));
+            }
+            Sug::Limpar => {
+                let t = ui.fonts.ellipsize(titulo, 12.0, false, linha.w - 16.0);
+                ui.fonts.draw(ui.c, &t, x, base, 12.0, false, if ativa { Color::WHITE } else { rgba(110, 110, 116, 255) });
+            }
+            Sug::Busca => {
+                let (cx, cy) = (x + 6.0, linha.y + 12.0);
+                let mut pb = tiny_skia::PathBuilder::new();
+                pb.push_circle(cx, cy, 5.5);
+                pb.move_to(cx, cy - 3.0);
+                pb.line_to(cx, cy);
+                pb.line_to(cx + 2.5, cy + 1.5);
+                if let Some(p) = pb.finish() {
+                    ui.c.stroke(Some(p), &solid(cinza), 1.2);
+                }
+                let t = ui.fonts.ellipsize(titulo, 12.0, false, linha.w - 36.0);
+                ui.fonts.draw(ui.c, &t, x + 20.0, base, 12.0, false, cor);
+            }
+            Sug::Site | Sug::Aba(_) => {
+                // The icon of the site from a tab that has it open; otherwise a little globe.
+                let icone = match tipo {
+                    Sug::Aba(j) => self.abas.get(j).and_then(|a| a.icone.as_ref()),
+                    _ => self.abas.iter().find(|a| site(&a.p.borrow().url) == site(url)).and_then(|a| a.icone.as_ref()),
+                };
+                match icone {
+                    Some(ic) => ui.c.draw_canvas(ic, x - 2.0, linha.y + 4.0),
+                    None => {
+                        let (cx, cy) = (x + 6.0, linha.y + 12.0);
+                        let mut pb = tiny_skia::PathBuilder::new();
+                        pb.push_circle(cx, cy, 6.0);
+                        pb.push_oval(tiny_skia::Rect::from_xywh(cx - 2.5, cy - 6.0, 5.0, 12.0).unwrap());
+                        pb.move_to(cx - 6.0, cy);
+                        pb.line_to(cx + 6.0, cy);
+                        if let Some(p) = pb.finish() {
+                            ui.c.stroke(Some(p), &solid(cinza), 1.1);
+                        }
+                    }
+                }
+                let tx = x + 20.0;
+                let fim = linha.x + linha.w - 8.0;
+                // "Mudar para aba" in a little frame at the end; otherwise the address after a dash.
+                let (resto, extra_w) = match tipo {
+                    Sug::Aba(_) => {
+                        let rotulo = tr!("Mudar para aba");
+                        let w = ui.fonts.measure(rotulo, 11.0, false) + 16.0;
+                        (None, w)
+                    }
+                    _ => (Some(mostrar(url)), 0.0),
+                };
+                let titulo_w = ui.fonts.measure(titulo, 12.0, false);
+                let livre = fim - tx - extra_w - 8.0;
+                let t = ui.fonts.ellipsize(titulo, 12.0, false, livre.min(titulo_w).max(40.0));
+                ui.fonts.draw(ui.c, &t, tx, base, 12.0, false, cor);
+                let depois = tx + ui.fonts.measure(&t, 12.0, false);
+                match resto {
+                    Some(endereco) => {
+                        let sobra = fim - depois - 18.0;
+                        if sobra > 40.0 {
+                            let e = ui.fonts.ellipsize(&format!("— {endereco}"), 11.5, false, sobra);
+                            let azul = if ativa { Color::WHITE } else { ui.theme.accent };
+                            ui.fonts.draw(ui.c, &e, depois + 10.0, base, 11.5, false, azul);
+                        }
+                    }
+                    None => {
+                        let rotulo = tr!("Mudar para aba");
+                        let bx = (depois + 10.0).min(fim - extra_w);
+                        let r = Rect::new(bx, linha.y + 3.0, extra_w, linha.h - 6.0);
+                        ui.c.stroke(rrect(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0, 5.0), &solid(if ativa { Color::WHITE } else { rgba(150, 150, 156, 255) }), 1.0);
+                        ui.fonts.draw(ui.c, rotulo, r.x + 8.0, base - 0.5, 11.0, false, cor);
+                    }
+                }
+            }
+        }
+    }
+
     fn painel_extensoes(&mut self, ui: &mut Ui) {
         let Some(peca_r) = self.ext_menu_rect.filter(|_| self.ext_painel) else {
             self.ext_painel = false;
@@ -3763,30 +3996,14 @@ impl App for Navegador {
             for (i, (titulo, url)) in self.sugestoes.clone().iter().enumerate() {
                 let linha = Rect::new(r.x + 4.0, r.y + 4.0 + i as f32 * 26.0, r.w - 8.0, 24.0);
                 let h = ui.hit(linha);
-                let ativa = h.hover || self.sugestao_sel == Some(i);
+                let titulo_da_lista = self.sugestoes_tipo.get(i) == Some(&Sug::Titulo);
+                let ativa = (h.hover || self.sugestao_sel == Some(i)) && !titulo_da_lista;
                 if ativa {
                     ui.c.fill(rrect(linha.x, linha.y, linha.w, linha.h, 5.0), &solid(ui.theme.accent));
                 }
                 let cor = if ativa { Color::WHITE } else { tinta() };
                 if self.sugestoes_buscas {
-                    // A busca (com o reloginho) ou, no fim, Limpar.
-                    let limpar = url == LIMPAR_BUSCAS;
-                    let x = linha.x + 8.0;
-                    if !limpar {
-                        let (cx, cy) = (x + 6.0, linha.y + 12.0);
-                        let mut pb = tiny_skia::PathBuilder::new();
-                        pb.push_circle(cx, cy, 5.5);
-                        pb.move_to(cx, cy - 3.0);
-                        pb.line_to(cx, cy);
-                        pb.line_to(cx + 2.5, cy + 1.5);
-                        if let Some(p) = pb.finish() {
-                            ui.c.stroke(Some(p), &solid(if ativa { Color::WHITE } else { rgba(130, 130, 136, 255) }), 1.2);
-                        }
-                    }
-                    let tx = if limpar { x } else { x + 20.0 };
-                    let t = ui.fonts.ellipsize(titulo, 12.0, false, linha.w - (tx - linha.x) - 8.0);
-                    ui.fonts.draw(ui.c, &t, tx, linha.y + 16.0, 12.0, false, if limpar && !ativa { rgba(110, 110, 116, 255) } else { cor });
-                } else {
+                    self.linha_do_foco(ui, linha, i, titulo, url, ativa);                } else {
                     let t = ui.fonts.ellipsize(&format!("{}   {}", titulo, mostrar(url)), 12.0, false, linha.w - 16.0);
                     ui.fonts.draw(ui.c, &t, linha.x + 8.0, linha.y + 16.0, 12.0, false, cor);
                 }
@@ -4110,6 +4327,7 @@ fn main() -> std::process::ExitCode {
         sugestoes: Vec::new(),
         sugestoes_de: None,
         sugestoes_buscas: false,
+        sugestoes_tipo: Vec::new(),
         buscas: ajustes::buscas_recentes(),
         sugestao_sel: None,
         sugestao_area: None,

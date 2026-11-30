@@ -852,3 +852,9 @@ msgstr "The torrent helper did not start."
 
 msgid "Limpar Buscas Recentes"
 msgstr "Clear Recent Searches"
+
+msgid "Pesquisas recentes"
+msgstr "Recent searches"
+
+msgid "Mudar para aba"
+msgstr "Switch to tab"
