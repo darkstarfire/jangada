@@ -86,6 +86,9 @@ pub fn iniciar() {
     let store = webkit6::UserContentFilterStore::new(&dir.join("compiled").to_string_lossy());
     let ids: Vec<String> = std::fs::read_to_string(dir.join("filters.txt")).unwrap_or_default().lines().map(str::to_string).filter(|l| !l.is_empty()).collect();
     carregar(store.clone(), ids.clone(), Vec::new());
+    if !ids.is_empty() {
+        apagar_os_outros(&store, &ids);
+    }
     let velhas = LISTAS.iter().any(|(f, _)| velho(&dir.join(f)));
     if !ids.is_empty() && !velhas {
         return;
@@ -160,6 +163,7 @@ fn compilar(store: webkit6::UserContentFilterStore, pedacos: Vec<String>) {
     fn proximo(store: webkit6::UserContentFilterStore, mut resto: Vec<(String, String)>, mut prontos: Vec<webkit6::UserContentFilter>, ids: Vec<String>) {
         if resto.is_empty() {
             let _ = std::fs::write(pasta().join("filters.txt"), ids.join("\n"));
+            apagar_os_outros(&store, &ids);
             crate::motor::usar_filtros(prontos);
             return;
         }
@@ -177,6 +181,19 @@ fn compilar(store: webkit6::UserContentFilterStore, pedacos: Vec<String>) {
     let resto: Vec<(String, String)> = pedacos.into_iter().enumerate().map(|(i, j)| (format!("escudos-{marca}-{i}"), j)).collect();
     let ids = resto.iter().map(|(i, _)| i.clone()).collect();
     proximo(store, resto, Vec::new(), ids);
+}
+
+/// The compiled filters that are not the ones in use (the earlier weeks'): each renewal
+/// left a whole set behind (tens of MB each time).
+fn apagar_os_outros(store: &webkit6::UserContentFilterStore, ids: &[String]) {
+    let Ok(dir) = std::fs::read_dir(pasta().join("compiled")) else { return };
+    for e in dir.flatten() {
+        let nome = e.file_name().to_string_lossy().into_owned();
+        let Some(id) = nome.strip_prefix("ContentRuleList-") else { continue };
+        if id.starts_with("escudos-") && !ids.iter().any(|i| i == id) {
+            store.remove(id, None::<&webkit6::gio::Cancellable>, |_| {});
+        }
+    }
 }
 
 /// O site (para as exceções): o host sem o "www.".
