@@ -17,6 +17,7 @@ O resumo:
 |---|---|---|
 | 0: destravar | **Feita** (falta a conferência com a mão) | ver 0.1 |
 | 1: o motor WPE com a superfície do `motor.rs` | **Feita** (o navegador inteiro compila e abre no WPE) | ver 1.1 |
+| 2: a janela do navegador inteira no WPE | **Feita** (falta a conferência com a mão) | ver 2.1 |
 
 ### 0.1 Fase 0
 - `src/wpe/entrada.rs`: sem a escala (coordenadas e rolagem em pontos, como a plataforma
@@ -52,6 +53,25 @@ O resumo:
   enviar arquivo, a janelinha das extensões.
 - **Sem saída no WPE 2.54**: imprimir/PDF e o inspetor numa janela (avisam e ficam para a
   Fase 4).
+
+### 2.1 Fase 2
+- Quase toda veio com a Fase 1 (o `main.rs` é o mesmo nos dois motores): a janela no
+  glove-ui Wayland sem `NativeHost`; várias abas (cada uma com a subsuperfície dela; as de
+  trás desmapeadas e com `attach(None)`, e as que nunca apareceram nem ganham uma); a
+  janela privada (um processo à parte com `--private`, como no GTK); `ponte.rs` e
+  `escudos.rs` sem `webkit6`.
+- A janelinha das extensões: uma página a mais no mesmo esquema das abas (subsuperfície
+  embaixo da janela, aparecendo pelo buraco que a moldura dela deixa), e não um
+  `xdg_popup`: é o mesmo desenho do GTK (a janelinha fica dentro da janela) e a entrada
+  vai para ela com o mouse em cima ou o teclado nela.
+- Arquivos soltos (`wl_data_device` do glove-ui, `ui.take_drop`) e colados: entregues à
+  página como `File`s (`arquivos.rs`).
+- **Tela cheia** (um vídeo): no WPE o motor pede à `WPEToplevel` e espera o estado
+  `FULLSCREEN` da janela. A Jangada tem agora uma `GloveToplevel` que repassa o pedido à
+  janela, e o glove-ui ganhou `Ui::set_fullscreen`/`Ui::is_fullscreen`
+  (`xdg_toplevel.set_fullscreen`); o estado confirmado pelo compositor volta ao motor.
+- **Teste manual pendente** (sessão Wayland com a tela acesa): trocar de aba, fechar,
+  janelinha de extensão, soltar arquivo, tela cheia de vídeo, `<select>`, enviar arquivo.
 
 ## 1. Estado do Git
 

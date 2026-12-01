@@ -363,6 +363,9 @@ param num `compile_error!` do `main.rs`.
     (um arquivo por vez).
   - o ícone do site: `page-icons` (o WPE não tem `favicon`); a cor de fundo: `WebKitColor`
     pela ffi.
+  - a tela cheia: a `GloveToplevel` (a janela, para o motor) recebe o pedido da página e o
+    passa à janela (`Ui::set_fullscreen`); quando o compositor confirma
+    (`Ui::is_fullscreen`), o estado `FULLSCREEN` volta ao motor, que só então segue.
 - `wpe/plataforma.rs`: `GloveDisplay`, `GloveView` (DMA-BUF para a subsuperfície, SHM
   para a janela, o cursor pedido), `GloveIme` (vazio).
 - `wpe/gpu.rs`: a negociação e a apresentação (3.4).

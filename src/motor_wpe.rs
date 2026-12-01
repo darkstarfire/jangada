@@ -25,12 +25,12 @@ use glib::translate::{from_glib_none, ToGlibPtr};
 use glove_ui::paint::draw::{rgba, solid};
 use glove_ui::paint::tiny_skia::Pixmap;
 use glove_ui::{Cursor, Rect, Ui};
-use wpe_platform::{Toplevel, ToplevelExt, ToplevelState, ViewExt};
+use wpe_platform::{ToplevelExt, ToplevelState, ViewExt};
 
 use crate::entrada::Entrada;
 use crate::gpu::{self, Gpu};
 use crate::motor::{wk, Pagina, WebView, AVISOS, CLIQUE_NA_PAGINA};
-use crate::plataforma::{depurar, GloveDisplay, GloveView, QUADRO_NOVO};
+use crate::plataforma::{depurar, GloveDisplay, GloveToplevel, GloveView, QUADRO_NOVO, TELA_CHEIA};
 use crate::motor::prelude::*;
 
 thread_local! {
@@ -38,8 +38,8 @@ thread_local! {
     static DISPLAY: GloveDisplay = GloveDisplay::new();
     /// A janela, para o motor: o WebKit só desenha a página que está numa janela, e é dela
     /// que a página tira a escala da tela.
-    static JANELA: Toplevel = DISPLAY.with(|d| {
-        let t = Toplevel::builder().display(d).build();
+    static JANELA: GloveToplevel = DISPLAY.with(|d| {
+        let t: GloveToplevel = glib::Object::builder().property("display", d).build();
         t.state_changed(ToplevelState::ACTIVE);
         t
     });
@@ -337,6 +337,8 @@ pub struct Lugar {
     escala: f64,
     /// Colar pedido: a página que recebe o que chegar.
     colar: Option<glib::WeakRef<WebView>>,
+    /// A janela estava em tela cheia (o que o motor já sabe).
+    cheia: bool,
 }
 
 impl Lugar {
@@ -354,7 +356,7 @@ impl Lugar {
         } else {
             None
         };
-        Some(Lugar { janela, gpu, paginas: Vec::new(), entrada: Entrada::default(), quadro: None, escala: 0.0, colar: None })
+        Some(Lugar { janela, gpu, paginas: Vec::new(), entrada: Entrada::default(), quadro: None, escala: 0.0, colar: None, cheia: false })
     }
 
     /// O número da subsuperfície da página (criada na primeira vez).
@@ -394,7 +396,9 @@ impl Lugar {
             if v.is_mapped() {
                 v.unmap();
             }
-            if let Some((g, id)) = self.sub(view) {
+            // (Só a que já tem subsuperfície: uma aba por trás que nunca apareceu não ganha.)
+            let id = self.paginas.iter().find(|(w, _)| w.upgrade().as_ref() == Some(view)).map(|(_, id)| *id);
+            if let (Some(g), Some(id)) = (&self.gpu, id) {
                 g.esconder(id);
             }
         }
@@ -431,8 +435,20 @@ impl Lugar {
     }
 
     /// O lugar da página no desenho da janela: o buraco por onde a subsuperfície aparece
-    /// ou, sem GPU, o quadro da CPU.
+    /// ou, sem GPU, o quadro da CPU. (E, a cada quadro, a área de transferência e a tela
+    /// cheia que a página pediu.)
     pub fn desenhar(&mut self, ui: &mut Ui, view: Option<&WebView>, area: Rect) {
+        self.area_de_transferencia(ui);
+        // A tela cheia que a página pediu vai para a janela; o motor sabe quando o
+        // compositor confirma (a página espera o estado da janela para seguir).
+        if let Some(f) = TELA_CHEIA.take() {
+            ui.set_fullscreen(f);
+        }
+        if ui.is_fullscreen() != self.cheia {
+            self.cheia = ui.is_fullscreen();
+            let estado = if self.cheia { ToplevelState::ACTIVE | ToplevelState::FULLSCREEN } else { ToplevelState::ACTIVE };
+            JANELA.with(|j| j.state_changed(estado));
+        }
         let sup = view.and_then(|v| v.wpe_view()).and_then(|v| v.downcast::<GloveView>().ok());
         if let (Some(view), Some(sup)) = (view, &sup) {
             if let Some(q) = sup.tomar_quadro() {
@@ -451,7 +467,6 @@ impl Lugar {
     /// `teclado`, as teclas que a Jangada não usou (`usadas`). E a área de transferência e
     /// os arquivos soltos.
     pub fn entrada(&mut self, ui: &mut Ui, view: Option<&WebView>, pagina: Option<&Rc<RefCell<Pagina>>>, area: Rect, teclado: bool, usadas: &[String]) {
-        self.area_de_transferencia(ui);
         ui.drop_as_copy();
         let Some(view) = view else { return };
         if let Some((caminhos, (x, y))) = ui.take_drop() {

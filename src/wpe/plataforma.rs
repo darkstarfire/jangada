@@ -26,6 +26,8 @@ use crate::gpu::Gpu;
 thread_local! {
     /// Chegou quadro novo de alguma página (a janela redesenha).
     pub static QUADRO_NOVO: Cell<bool> = const { Cell::new(false) };
+    /// O motor pediu tela cheia (ou sair dela) à janela: a janela do glove-ui atende.
+    pub static TELA_CHEIA: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 mod imp {
@@ -180,6 +182,38 @@ mod imp {
         }
     }
 
+    /// A janela, para o motor: a tela cheia que uma página pede (um vídeo) vai para a
+    /// janela do glove-ui.
+    #[derive(Default)]
+    pub struct GloveToplevel;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for GloveToplevel {
+        const NAME: &'static str = "JangadaGloveToplevel";
+        type Type = super::GloveToplevel;
+        type ParentType = wpe_platform::Toplevel;
+
+        fn class_init(klass: &mut Self::Class) {
+            // Os formatos ficam com a display (que os guarda uma vez): o da crate pede um
+            // `WPEBufferFormats` novo à display a cada chamada e nunca o solta.
+            // SAFETY: como na `GloveDisplay`.
+            unsafe {
+                let k = &mut *(klass as *mut Self::Class as *mut wpe_platform::ffi::WPEToplevelClass);
+                k.get_preferred_buffer_formats = None;
+            }
+        }
+    }
+
+    impl ObjectImpl for GloveToplevel {}
+
+    impl wpe_platform::ToplevelImpl for GloveToplevel {
+        fn set_fullscreen(&self, cheia: bool) -> bool {
+            TELA_CHEIA.set(Some(cheia));
+            QUADRO_NOVO.set(true);
+            true
+        }
+    }
+
     #[derive(Default)]
     pub struct GloveIme;
 
@@ -212,6 +246,11 @@ glib::wrapper! {
 glib::wrapper! {
     /// A superfície de uma página.
     pub struct GloveView(ObjectSubclass<imp::GloveView>) @extends View;
+}
+
+glib::wrapper! {
+    /// A janela, para o motor.
+    pub struct GloveToplevel(ObjectSubclass<imp::GloveToplevel>) @extends wpe_platform::Toplevel;
 }
 
 glib::wrapper! {
