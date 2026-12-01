@@ -139,7 +139,9 @@ Dois backends, escolhidos pela feature `gtk` do crate `glove-ui`:
   arrastar arquivos (`wl_data_device`). **Não tem**: `wl_subsurface`, `zwp_linux_dmabuf_v1`,
   `wl_touch`, `zwp_text_input_v3`, nem eventos crus de tecla solta. Ganchos para o app:
   `App::{tick, on_tick, tick_redraw, watch_fd, fd_ready_on}`, `Ui::watch_fd`,
-  `glove_ui::run`.
+  `glove_ui::run`. (Para o caminho da GPU, 3.4, o glove-ui ganhou `Ui::wayland()` →
+  `WaylandWindow { connection, surface }`, `App::events_dispatched` e o reexport
+  `glove_ui::wayland_client`: a subsuperfície e o DMA-BUF ficam na Jangada.)
 - **`gtk_platform.rs` (feature `gtk`, o da Jangada hoje)**: cada janela é uma
   `gtk::Window`; o desenho do kit vira texturas em faixas (`Pintura`), e embaixo fica o
   `NativeHost` onde vão os widgets do sistema; `Canvas::clear_rect` abre o buraco por onde
@@ -228,10 +230,12 @@ Cuidados encontrados lendo as crates:
   passa uma referência emprestada. A Jangada entrega uma referência que nunca solta
   (vazada de propósito, 8 bytes por aba), que é a que o motor recebe.
 - `DisplayImpl::device_node()` é obrigatório e a crate **sempre** liga `get_drm_device`
-  (`wpe_drm_device_new`). Com placa e sem formatos DMA-BUF, o processo da página escolhe
-  a GPU e falha ("Failed to create GBM buffer … no valid format found"), sem quadro
-  nenhum. A `GloveDisplay` tira `get_drm_device` e `get_preferred_buffer_formats` da
-  classe no próprio `class_init` (depois do da crate): aí o motor desenha em `BufferSHM`.
+  (um `wpe_drm_device_new` novo, vazado, a cada chamada, com um nó fixo). Com placa e sem
+  formatos DMA-BUF, o processo da página escolhe a GPU e falha ("Failed to create GBM
+  buffer … no valid format found"), sem quadro nenhum. A `GloveDisplay` troca as duas
+  entradas da classe no próprio `class_init` (depois do da crate) por funções suas que
+  respondem juntas: a placa e os formatos do compositor (caminho da GPU, 3.4) ou nenhum
+  dos dois (o motor desenha em `BufferSHM`).
 - `DisplayImpl` desliga `get_egl_display`, `get_keymap`, `get_screen`: sem tela
   declarada o motor usa 60 Hz; sem keymap, só o `keyval` dos eventos vale.
 - Sem `WPEToplevel` a página carrega mas **nunca desenha** (o WebKit só pinta o que está
@@ -286,7 +290,7 @@ libepoxy, libgbm/libdrm (DMA-BUF), libxkbcommon, Skia (embutido no WebKit 2.46+)
 | Zoom | `set_zoom_level` | igual | ✅ |
 | Cor de fundo enquanto pinta | `set_background_color(gdk::RGBA)` | `set_background_color(wpe_webkit::Color)` | 🔧 |
 | Fechar aba | `terminate_web_process` + `run_dispose` | `terminate_web_process` + soltar a `WebView` | ✅ |
-| **Página na janela** | widget no `NativeHost` (GTK compõe) | `WPEView` da Jangada: `render_buffer` entrega o quadro; a Jangada o põe na janela (cópia no `Canvas` agora; `wl_subsurface` + `zwp_linux_dmabuf_v1` depois) | 🔧 (o centro do porte) |
+| **Página na janela** | widget no `NativeHost` (GTK compõe) | `WPEView` da Jangada: `render_buffer` entrega o quadro; a Jangada o põe na janela: DMA-BUF numa `wl_subsurface` (3.4) ou, sem GPU, cópia no `Canvas` | ✅ GPU / 🔧 CPU |
 | **Entrada na página** | o GTK entrega direto | a Jangada cria `WPEEvent`s (ponteiro, rolagem, teclado, toque) a partir do glove-ui | 🔧 / ⚠️ (o `Ui` não tem tecla solta, keycode nem toque) |
 | Cursor da página | o GTK troca | `ViewImpl::set_cursor_from_name` → `Ui::set_cursor` | 🔧 |
 | Arrastar arquivos para a página | `gtk::DropTarget` + JS | `wl_data_device` do glove-ui + o mesmo JS de `arquivos.rs` | 🔧 |
@@ -336,20 +340,95 @@ gasta um pouco de CPU parado. O certo é o glove-ui aceitar uma fonte de fora: o
 `glib::unix_fd_add_local` e a GLib vira o laço principal (ou o contrário, com
 `g_main_context_query` + `Generic` no calloop). É uma mudança no `ui/`, fora deste passo.
 
+Os eventos Wayland da página (3.4) não esperam a batida: ficam numa fila da Jangada na
+conexão do glove-ui, que o calloop lê junto com a dele, e o glove-ui chama
+`App::events_dispatched` depois de cada rodada. Medido com uma animação por
+`requestAnimationFrame`: 60 quadros/s com a batida de 8 ms (4 ms não muda nada).
+
+### 3.4 O caminho da GPU (DMA-BUF)
+
+A página vai para o compositor sem passar pela CPU da Jangada: o WebKit desenha com GL num
+buffer DMA-BUF, e esse buffer vira um `wl_buffer` de uma subsuperfície da janela.
+
+```
+WPEWebProcess (GL) ──DMA-BUF──► GloveView::render_buffer ──► Gpu::apresentar
+                                                              │ wl_buffer (1× por buffer)
+janela do glove-ui (wl_surface, barra e moldura)              ▼
+   └─ wl_subsurface da página (desync, sem entrada, wp_viewport: px → pontos)
+        frame ──► buffer_rendered (o motor desenha o próximo)
+        release ─► buffer_released (o motor pode reusar o buffer)
+```
+
+- **Quem faz o quê**: o glove-ui só empresta a conexão e a superfície da janela
+  (`Ui::wayland()`) e avisa depois de cada rodada de eventos (`App::events_dispatched`).
+  Tudo o mais fica em `src/wpe/gpu.rs`, numa fila de eventos própria
+  (`registry_queue_init` na mesma conexão): `wl_compositor` v4+, `wl_subcompositor`,
+  `wp_viewporter`, `zwp_linux_dmabuf_v1` v4+.
+- **Negociação** (`Gpu::conectar`, no primeiro quadro da janela e antes de criar a
+  `WebView`): o feedback padrão do `zwp_linux_dmabuf_v1` dá a placa principal (`dev_t` →
+  `/sys/dev/char/M:m/device/drm` → `/dev/dri/cardN` + `renderDN`) e a tabela de formatos
+  (lida com `pread`, sem mexer na posição do descritor). A Jangada oferece ao motor só os
+  de 8 bits (`AR24`, `XR24`, `AB24`, `XB24`, nessa ordem) com os modificadores na ordem do
+  compositor. A `GloveDisplay` responde com isso a `get_drm_device` (transfer none) e
+  `get_preferred_buffer_formats` (um `WPEBufferFormats` por chamada, grupo de uso
+  `RENDERING`).
+- **Nesta máquina** (Glove, Intel, `renderD128`): o compositor oferece `AR24/XR24/AB24/XB24`
+  em `LINEAR`, `INTEL_X_TILED`, `INTEL_Y_TILED`, `INTEL_Y_TILED_CCS` e `INVALID`; o WebKit
+  escolhe `XR24` + `INTEL_Y_TILED_CCS` (2 planos: a cor e a compressão), e o compositor o
+  aceita. São 2 buffers em rodízio.
+- **Ciclo de vida**: cada `WPEBufferDMABuf` ganha uma chave (guardada no próprio objeto)
+  e um `wl_buffer` criado uma vez, de forma assíncrona (`zwp_linux_buffer_params_v1.create`
+  → `created`/`failed`: um buffer recusado não derruba a conexão, como faria o
+  `create_immed`). Os descritores são do motor: o Wayland duplica o que manda. Quando o
+  motor solta o buffer (o objeto acaba), um aviso de referência fraca põe a chave numa
+  lista e o `wl_buffer` é destruído na próxima vez. Só o último quadro mostrado espera o
+  `frame` (como na plataforma Wayland do próprio WPE); o `release` de cada `wl_buffer`
+  devolve aquele buffer. As chamadas ao motor saem depois do despacho, com o estado solto.
+- **Sincronização**: implícita (a do DMA-BUF). O Glove não tem
+  `zwp_linux_explicit_synchronization_v1`, a `GloveDisplay` não pede sincronização
+  explícita, e uma cerca que o motor mande é só fechada.
+- **Escala**: o buffer vem em pixels (escala do `WPEToplevel`) e o `wp_viewport` o mostra
+  na área em pontos; a posição da subsuperfície vale no próximo commit da janela.
+- **Volta para a CPU** (o caminho SHM de antes, sem mudança):
+  - sem `wl_subcompositor`, `wp_viewporter`, `zwp_linux_dmabuf_v1` v4+, feedback, placa
+    em `/sys` ou nenhum formato de 8 bits: a `GloveDisplay` não declara placa nem
+    formatos, e o motor desenha em `BufferSHM` (o log diz o motivo);
+  - `JANGADA_WPE_SHM=1` força a CPU;
+  - um quadro SHM que chegue com a GPU ligada tira a subsuperfície da frente, e a janela
+    o desenha.
+  - Um buffer recusado pelo compositor (`failed`) volta ao motor sem ir para a tela e o
+    log avisa (com `JANGADA_WPE_SHM=1` como saída). Trocar para a CPU no meio do caminho
+    não dá: o processo da página escolhe GPU ou CPU quando nasce.
+- **Log** (`JANGADA_WPE_DEBUG=1`): o caminho escolhido (ou o motivo de ficar na CPU), a
+  placa e os formatos oferecidos; o tipo e o tamanho dos quadros quando mudam; cada
+  buffer DMA-BUF novo (formato, modificador, planos com offset/stride); o tamanho
+  mostrado; o ritmo (quadros/s a cada 2 s).
+
 ---
 
 ## 4. Estado (branch `port/wpe-webkit`)
 
 ### O que compila e roda (conferido nesta máquina, WPE 2.54.3 instalado)
-- `cargo check` / `cargo test` (padrão, WebKitGTK): limpos, 33 testes passando, o
-  binário `jangada` igual a antes.
+- `cargo test` (padrão, WebKitGTK): limpo, 33 testes passando, o binário `jangada` igual
+  a antes. glove-ui (`ui/`, com e sem a feature `gtk`): limpo, 13 testes passando.
 - `cargo build --no-default-features --features motor-wpe --bin jangada-wpe`: sem erros
-  nem avisos; `cargo test` do mesmo binário: 5 testes passando.
-- `jangada-wpe https://example.com` abre no Wayland (compositor Glove, escala 1.25): a
-  página carrega (sinais de endereço, progresso e fim chegando ao `Estado`) e os quadros
-  chegam em `WPEBufferSHM` de 1375×900 para a área de 1100×720 pontos. O quadro gravado
-  em arquivo mostra a página inteira, nítida e com as cores certas.
-- `JANGADA_WPE_DEBUG=1` conta no terminal os quadros, os tamanhos e o carregamento.
+  nem avisos; `cargo test` do mesmo binário: 7 testes passando.
+- `jangada-wpe` abre no Wayland (compositor Glove, escala 1.25) pelo **caminho da GPU**:
+  quadros `WPEBufferDMABuf` de 1375×900 px para a área de 1100×720 pontos, numa
+  subsuperfície. Com uma animação por `requestAnimationFrame` (página local): 60 quadros/s
+  estáveis, e os descritores do processo ficam parados (39–40 em 27 s, nenhum DMA-BUF a
+  mais).
+- CPU nessa animação (build de depuração, 6 s, a árvore toda de processos):
+
+  | caminho | quadros/s | CPU total | `jangada-wpe` | `WPEWebProcess` |
+  |---|---|---|---|---|
+  | DMA-BUF/GPU | 60 | 23% de um núcleo | 7% | 16% |
+  | SHM/CPU (`JANGADA_WPE_SHM=1`) | menos de 3 | 101% | 99% | 1% |
+
+  No SHM a Jangada converte e copia cada quadro duas vezes e o glove-ui ainda procura o
+  que mudou: a janela não dá conta, e a página espera.
+- `JANGADA_WPE_DEBUG=1` mostra o caminho, os formatos, os buffers, o ritmo e o
+  carregamento (3.4).
 - Misturar os motores (`--features motor-wpe` sem `--no-default-features`) para no
   `compile_error!` do `src/wpe/main.rs`: o glove-ui com GTK não serve para o WPE.
 
@@ -359,9 +438,11 @@ isso o `.pc` exige a libwpe) e o `bwrap` no caminho gravado na biblioteca
 sem ele o processo da página aborta em "Failed to start dbus proxy").
 
 ### O que existe no corte vertical (`src/wpe/`)
-- `plataforma.rs`: `GloveDisplay` (sem placa de vídeo: SHM), `GloveView` (guarda o
-  quadro, devolve o buffer ao motor, guarda o cursor pedido), `GloveIme` (vazio);
-  conversão BGRA → `Pixmap`.
+- `plataforma.rs`: `GloveDisplay` (placa e formatos do compositor, ou nenhum: SHM),
+  `GloveView` (manda os quadros DMA-BUF para a subsuperfície; os SHM, guarda para a
+  janela; guarda o cursor pedido), `GloveIme` (vazio); conversão BGRA → `Pixmap`.
+- `gpu.rs`: a fila Wayland da Jangada, a negociação, a subsuperfície e os `wl_buffer`
+  (3.4).
 - `aba.rs`: `Motor` (sessão com cookies SQLite em `~/.local/share/jangada/WPE`, ajustes
   iguais aos do `motor.rs`, o `AGENTE`, o `WPEToplevel` da janela), `AbaWpe` (a
   `WebView` com `display`, título, endereço, carregando, progresso, erro;
@@ -370,14 +451,26 @@ sem ele o processo da página aborta em "Failed to start dbus proxy").
   cliques, rolagem (precisa, na escala), teclas especiais, atalhos com Ctrl/Alt/Super e
   texto digitado como keysyms.
 - `main.rs`: a janela (barra de endereço com Enter, Alt+←/→, F5, Esc para parar), a
-  página embaixo, o cursor da página e a GLib girando no `tick`.
+  página criada no primeiro quadro (depois da negociação), o cursor da página e a GLib
+  girando no `tick`.
 
-### O que ainda não foi conferido
+### O que ainda não foi conferido (pede a sessão Wayland com alguém olhando)
+- **A imagem na tela pelo caminho da GPU**: o Glove não tem captura de tela
+  (`screencopy`), então daqui só se confere que o compositor aceita os buffers e manda
+  `frame`/`release` no ritmo. Cores, a compressão `Y_TILED_CCS`, a nitidez na escala
+  1.25 e o alinhamento com a barra precisam de olho.
+- Redimensionar a janela: durante o arraste o buffer antigo é esticado até o motor
+  mandar o do tamanho novo (o `wp_viewport` já tem o tamanho novo).
+- A CPU rolando uma página real (YouTube, notícias): a medida acima é uma animação simples.
+- O `failed` do compositor (buffer recusado) não aconteceu aqui: o caminho está escrito
+  mas não exercitado.
+- O que o glove-ui desenha por cima da área da página (o texto de erro de carregamento,
+  qualquer coisa desenhada no `Canvas` ali) fica **embaixo** da subsuperfície. As
+  listas e menus do glove-ui são superfícies próprias e ficam por cima.
 - A entrada com a mão na janela: o sinal da rolagem (`SINAL_ROLAGEM`), cliques, texto
   digitado, atalhos, o cursor da página; e se o `GloveIme` sem `view` basta.
-- O desenho na GPU (sem placa declarada, o motor desenha na CPU): volta com o DMA-BUF.
-- O quadro é copiado (CPU) a cada vez, e o `blit_pixmap` calcula a impressão digital dele
-  para o redesenho parcial: pesado em telas grandes.
+- Drivers sem modificadores ou com só `INVALID`, várias placas (o compositor numa, o
+  motor noutra) e o `zwp_linux_dmabuf_v1` v3 (sem feedback: fica na CPU).
 - O estado ativo da janela é fixo (`ACTIVE`): falta seguir o foco real da janela.
 - Teclado sem keycode de hardware nem tecla solta; sem toque; sem IME.
 - Ficam de fora do binário WPE: abas, downloads, extensões, escudos, senhas, menu de
@@ -385,12 +478,13 @@ sem ele o processo da página aborta em "Failed to start dbus proxy").
   quase igual (tabela 2.3).
 
 ### Próximos passos
-1. Conferir a entrada com a mão na janela (a lista acima) e recompilar o pacote do WPE
-   com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap`.
-2. glove-ui (`ui/`): uma fonte de eventos de fora (3.3) e um gancho de entrada crua
-   (tecla apertada/solta com keycode e keysym, toque, `wl_pointer.axis_source`).
-3. glove-ui: `wl_subsurface` + `zwp_linux_dmabuf_v1` para a página (sem cópia e com a
-   GPU de volta: a `GloveDisplay` volta a declarar a placa e os formatos).
+1. Conferir com olho a página pela GPU (a lista acima) e recompilar o pacote do WPE com
+   `-DBWRAP_EXECUTABLE=/usr/bin/bwrap`.
+2. glove-ui (`ui/`): a GLib no laço (3.3: hoje a batida de 8 ms ainda roda com a página
+   desenhando) e um gancho de entrada crua (tecla apertada/solta com keycode e keysym,
+   toque, `wl_pointer.axis_source`).
+3. Sincronização explícita (`wp_linux_drm_syncobj_v1`) quando o Glove a tiver, e o
+   `WPEScreen` com a taxa da tela (hoje o WebKit usa o temporizador de 60 Hz).
 4. Passar o resto do `main.rs` para o `PaginaWeb` e escrever o `motor_wpe.rs` com os
    mesmos sinais do `motor.rs`; depois o `main.rs` escolhe o motor pela feature.
 5. Lacunas: imprimir, IME, área de transferência da página, recusar janelas no `create`.
