@@ -637,12 +637,16 @@ distribuições ficam para o CI.
 - **A sintaxe dos três workflows**, pelo PyYAML: os jobs que compilam fazem o checkout com
   `submodules: recursive`.
 
-**As distribuições** (listas de arquivos dos pacotes):
-- **Trazem a WPE Platform:** o Arch (`wpewebkit` 2.54.3, com `wpe-platform-2.0.pc`) e o
-  Debian sid (`libwpewebkit-2.0-dev`).
-- **Não traz:** o Debian trixie.
-- **Sem resposta:** os sites do Ubuntu e do Fedora falharam. O job `distros` do workflow
-  novo confere as cinco imagens.
+**As distribuições**, pelo job `distros` do workflow:
+- **Com a WPE Platform:** o Arch (`wpewebkit` 2.54.3) e o Debian sid
+  (`libwpewebkit-2.0-dev` 2.54.4).
+- **Sem:**
+  - o Debian trixie: 2.48.3, sem `wpe-platform-2.0`;
+  - o Ubuntu 26.04 (`ubuntu:latest`): nenhum pacote `wpewebkit`;
+  - o Fedora 44: nenhum pacote `wpewebkit`.
+
+Então o `.deb` e o `.rpm` com o motor WPE só instalam onde há o WPE 2.54 (Arch, Debian
+sid). Nas outras distribuições, o motor teria de ir junto, como no Slackware.
 
 **O workflow novo** (`.github/workflows/wpe.yml`, a cada push na branch):
 - `rust`: Arch; compila, testa e passa o clippy no motor WPE;
@@ -650,7 +654,17 @@ distribuições ficam para o CI.
 - `slackware`: só à mão; o pacote com o motor WPE compilado junto, num cache próprio, como
   artefato.
 
-Ainda não rodou no GitHub: roda no push deste commit.
+**No GitHub:**
+- **Primeira rodada** (run 46747078293): o job `rust` caiu no `xkbcommon-sys`, que a
+  `wpe-platform` puxa e que gera os bindings com o bindgen; sem a `libclang` o script dele
+  para. O Ubuntu e o Fedora caíram por não ter o pacote, o que deveria só avisar.
+- **Correção:** o `clang` nas dependências do Arch, e a falta do pacote virou aviso, com
+  o que a distribuição tem de nome parecido.
+- **Segunda rodada** (run 46747703141), toda verde:
+  - o `rust` compilou sem avisos e passou nos testes (WPE e glove-ui) em 5 min 45 s;
+  - o clippy deu os mesmos 58 avisos daqui.
+
+O job `slackware` (o motor WPE compilado inteiro) não rodou: ele é só à mão.
 
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa, o que ainda não foi conferido com a mão: teclas e
@@ -669,10 +683,11 @@ Ainda não rodou no GitHub: roda no push deste commit.
    endereço oficial do submódulo.
 5. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
    leitura do buffer pela GPU (EGL) no lugar do `gbm_bo_map`.
-6. O `wpe.yml` (7.11) verde no GitHub:
-   - os resultados do job `distros` para o Ubuntu e o Fedora;
-   - a compilação inteira do motor WPE pelo job manual `slackware`, que aqui só foi até o
-     CMake;
+6. Os pacotes com o motor WPE (7.11):
+   - a compilação inteira do motor WPE, pelo job manual `slackware` do `wpe.yml` (aqui só
+     foi até o CMake);
+   - o motor junto no `.deb`/`.rpm` para o Debian trixie, o Ubuntu e o Fedora, que não
+     têm o WPE 2.54 com a WPE Platform;
    - decidir o WebRTC (`-DENABLE_WEB_RTC=ON`) no motor do pacote.
 
 ## 1. Estado do Git
@@ -718,7 +733,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `7e278c6` | O ritmo dos quadros pelo compositor (`WPEScreenSyncObserver`) e o submódulo com `Ui::screen()` (7.8) |
 | `726af1d` | A página transparente ao trocar de aba (7.9) |
 | `711d6af` | O guia de compilação e execução do porte (`docs/COMPILAR-WPE.md`, 7.10) |
-| (o seguinte) | O empacotamento e o CI do motor WPE (`wpe.yml`, 7.11) |
+| `9f5a25b`, `2f1dd49` | O empacotamento e o CI do motor WPE (`wpe.yml`) e a correção do clang (7.11) |
+| (o seguinte) | Os resultados do CI do motor WPE nas distribuições (7.11) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -894,8 +910,8 @@ Legenda:
 | `preparar.sh` e `empacotar-*.sh` | **Pronto** | `JANGADA_MOTOR_TIPO=wpe`; conferidos a árvore e o `Depends` do `.deb` |
 | `ci/motor-slackware.sh` para o WPE | **Parcial** | `wpewebkit-2.54.3` com `-DPORT=WPE`. O CMake conferido até o fim (opções aceitas, WPE Platform, GBM, libdrm). A compilação inteira fica para o job manual do `wpe.yml` (7.11) |
 | Pacote do Slackware com o motor WPE | **Pronto** (com o WPE do sistema) | O `.tgz` conferido sem instalar: o binário do WPE sem GTK, as bibliotecas achadas, `--version` e `--icons` rodando (7.11) |
-| Workflows do GitHub | **Feito** | `wpe.yml`: compilar, testar e o clippy no Arch; a WPE Platform nas distribuições; o pacote do Slackware à mão. Ainda não rodou no GitHub |
-| WPE das distribuições | **Parcial** | Com a WPE Platform: Arch e Debian sid. Sem: Debian trixie. Ubuntu e Fedora: pelo job `distros` |
+| Workflows do GitHub | **Pronto** | `wpe.yml`: compilar, testar e o clippy no Arch; a WPE Platform nas distribuições; o pacote do Slackware à mão. Verde no GitHub (run 46747703141) |
+| WPE das distribuições | **Conferido** | Com a WPE Platform: Arch (2.54.3) e Debian sid (2.54.4). Sem: Debian trixie (2.48.3), Ubuntu 26.04 e Fedora 44 (sem pacote) |
 | `bwrap` do WPE do sistema | **Pronto** | Recompilado com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap` e instalado em 1º/12: a biblioteca grava `/usr/bin/bwrap` e não depende mais do `/usr/local/bin/bwrap` (que ainda existe e pode sair). O pacote Slackware da Jangada desliga o sandbox, então não precisa |
 | Submódulo no GitHub | **Parcial** | Aponta para o fork `darkstarfire/glove-ui`; falta o PR para `fabioaacarneiro/glove-ui` ou decidir pelo fork |
 

@@ -166,6 +166,10 @@ ninja -C build -j4          # NUMJOBS, padrão -j4
   A `motor-wpe` liga as crates `wpe-webkit` e `wpe-platform` 2.54.3, `glib`/`gio` 0.22,
   `soup3` 0.9, `wayland-protocols` 0.32, `libc` e `miniz_oxide` 0.8. O glove-ui entra sem
   a feature `gtk` (Wayland puro).
+- **O clang (a `libclang`)**: a `wpe-platform` puxa o `xkbcommon-sys`, que gera os
+  bindings com o bindgen na compilação. Sem a `libclang` o build para no script dele
+  ("failed to run custom build command for `xkbcommon-sys`"). Só o motor WPE pede: no
+  GTK esse crate não entra. Foi o que derrubou a primeira rodada do `wpe.yml`.
 - **No `pkg-config`**, os `-sys` usam o `system-deps` e param o build se faltar algum:
   `wpe-webkit-2.0 >= 2.54`, `wpe-platform-2.0` e `libsoup-3.0`. O resto (Wayland,
   xkbcommon, fontconfig/freetype do glove-ui, D-Bus pelo `zbus`) é o que o glove-ui e a
@@ -226,18 +230,27 @@ ninja -C build -j4          # NUMJOBS, padrão -j4
     WebKit do sistema".
   - O binário extraído roda `--version` e `--icons`.
   - A descrição diz se o motor vem junto ou é o do sistema.
-- **As distribuições:**
-  - **Trazem a WPE Platform:** o Arch (`wpewebkit` 2.54.3) e o Debian sid
-    (`libwpewebkit-2.0-dev`). Conferido nas listas de arquivos dos pacotes.
-  - **Não traz:** o Debian trixie. O `.deb` com o motor WPE (que pede
-    `libwpewebkit-2.0-1 (>= 2.54)`) não serve nele.
-  - **Ubuntu e Fedora:** o job `distros` do `wpe.yml` responde na próxima rodada.
+- **As distribuições** (o job `distros` do `wpe.yml`, rodada de 1º/12):
+
+  | Imagem | Pacote | WPE Platform | Serve para a Jangada |
+  |---|---|---|---|
+  | `archlinux:latest` | `wpewebkit` 2.54.3 | sim | sim |
+  | `debian:sid` | `libwpewebkit-2.0-dev` 2.54.4 | sim | sim |
+  | `debian:trixie` | `libwpewebkit-2.0-dev` 2.48.3 | não | não |
+  | `ubuntu:latest` (26.04) | nenhum `wpewebkit` no `apt-cache search` | não | não |
+  | `fedora:44` | nenhum `wpewebkit` no `dnf search` | não | não |
+
+  Os pacotes com o motor WPE só servem hoje no Arch e no Debian sid:
+  - o `.deb`, que pede `libwpewebkit-2.0-1 (>= 2.54)`, não instala no trixie nem no
+    Ubuntu;
+  - o `.rpm`, que pede `wpewebkit >= 2.54`, não instala no Fedora 44;
+  - nas outras, o motor teria de ir junto, como no Slackware.
 
 ### 2.5 O CI (`.github/workflows/wpe.yml`)
 
 O workflow do motor WPE roda a cada push e pull request na branch `jangada-WPEWebKit`, ou
 à mão:
-- **`rust`** (contêiner Arch, com o submódulo):
+- **`rust`** (contêiner Arch, com o submódulo e o clang):
   - confere o `wpe-webkit-2.0 >= 2.54` e o `wpe-platform-2.0`;
   - compila e testa com `--no-default-features --features motor-wpe`, com `--locked` e
     `RUSTFLAGS="-D warnings"`;
