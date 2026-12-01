@@ -1,0 +1,271 @@
+# Jangada → WPE WebKit: progresso e lacunas para a paridade
+
+Relatório de auditoria (1º de dezembro de 2026), sobre a branch
+`port/wpe-webkit-glove-ui-fork`. Complementa o `docs/PORTE-WPE.md`.
+
+O resumo:
+- **Pronto:** a base do motor. A página carrega, aparece pela GPU a 60 quadros/s com 23%
+  de um núcleo, e voltar, avançar, recarregar e parar funcionam.
+- **Fora do `jangada-wpe` hoje:** quase todo o navegador. Ele só compila `motor_comum` e
+  `src/wpe/`.
+- **Defeito encontrado:** os cliques e a rolagem estão deslocados pela escala da tela, como
+  explico na seção 3.
+
+## 1. Estado do Git
+
+| Repositório / branch | Situação |
+|---|---|
+| Jangada `port/wpe-webkit-glove-ui-fork` (**ativa**, no GitHub) | 7 commits sobre o `master`. O último aponta o submódulo para `darkstarfire/glove-ui` |
+| Jangada `port/wpe-webkit` (no GitHub) | Os mesmos 6 commits do porte. O submódulo ainda aponta para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe: um clone novo com submódulos falha |
+| Jangada `backup/port-wpe-antes-do-autor` (só local) | Cópia de antes da troca de autor. Pode apagar |
+| glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `6608a3a`: `Ui::wayland()`, `App::events_dispatched`, reexport de `wayland_client` (+35 linhas) |
+
+Commits do porte: `2fc7ad2` auditoria, `c0ddb15` fronteira `motor_comum`, `069c7c2`
+primeiro corte, `24989ab` a página aparece, `3efb267` GPU/DMA-BUF, `63e03ec`
+documentação, `962b849` submódulo do fork. Todos com o autor `darkstarfire`. O
+`docs/PORTE-WPE.md` está atualizado até a GPU (seção 3.4 e estado na seção 4).
+
+## 2. O que já está feito
+
+**Build e testes**
+- Build padrão (WebKitGTK): sem mudança, 33 testes passando.
+- glove-ui, com e sem GTK: 13 testes passando.
+- `jangada-wpe` (`--no-default-features --features motor-wpe`): sem avisos, 7 testes
+  passando.
+- Compilar com os dois motores juntos para num `compile_error!`.
+
+**Fronteira do motor** (`src/motor_comum.rs`)
+- Tipos comuns: `Estado`, `Dialogo`, `Contexto`, `AGENTE`.
+- O contrato `PaginaWeb` é implementado pelos dois motores (`motor.rs:1693+` e
+  `wpe/aba.rs:176+`).
+- No `main.rs` só os atalhos de navegação passam pelo contrato. As outras ~57 chamadas
+  `motor::*` seguem presas ao WebKitGTK.
+
+**Plataforma e renderização** (`src/wpe/plataforma.rs`, `gpu.rs`, `aba.rs`)
+- `GloveDisplay`, `GloveView` e `GloveIme` são subclasses da WPE Platform. Contornei dois
+  problemas da crate: o `create_view` (posse do objeto) e o `get_drm_device` (fixo e
+  vazando memória).
+- Um `WPEToplevel` por janela: sem ele a página não desenha.
+- Escala: vai por `scale_changed`, e o quadro chega em pixels (1375×900 para 1100×720
+  pontos na escala 1.25). Escala fracionária funciona assim; só testei 1.25.
+- **Caminho da GPU:**
+  - o feedback do `zwp_linux_dmabuf_v1` v4+ dá a placa (`card0`/`renderD128`) e os
+    formatos;
+  - a Jangada oferece `AR24`/`XR24`/`AB24`/`XB24` com os modificadores do compositor, e o
+    WebKit escolhe `XR24` + `INTEL_Y_TILED_CCS`;
+  - a página vai numa subsuperfície dessincronizada, sem entrada, com `wp_viewport`;
+  - o `wl_buffer` é criado de forma assíncrona, uma vez por buffer;
+  - `frame` vira `buffer_rendered` e `release` vira `buffer_released`.
+- **Medido** (`jangada-wpe` em build de depuração, WebKit do sistema):
+  - 60 quadros/s numa animação por `requestAnimationFrame`;
+  - descritores estáveis em 27 s;
+  - 23% de CPU contra 101% (e menos de 3 quadros/s) pelo SHM.
+- **Fallback SHM/CPU:** automático quando falta protocolo, placa ou formato, ou com
+  `JANGADA_WPE_SHM=1`.
+- **Diagnóstico** com `JANGADA_WPE_DEBUG=1`: caminho escolhido, formatos, buffers,
+  quadros/s e carregamento.
+
+**Ciclo de eventos**
+- A GLib gira na batida do glove-ui: 8 ms com a página ativa e 33 ms parada.
+- A fila Wayland da página é tratada em `App::events_dispatched`.
+
+**Janela** (`src/wpe/main.rs`)
+- Barra de endereço com Enter. Aceita `http(s)`, `about:`, `data:`; o resto vira busca no
+  DuckDuckGo.
+- Atalhos: Alt+←/→, F5/Ctrl+R, Esc para parar.
+- Mostra o erro de carregamento e o cursor que a página pede (mãozinha e texto).
+
+**Entrada** (`src/wpe/entrada.rs`)
+- Mouse: entrar, sair, mover; botões esquerdo, meio e direito com contagem de cliques;
+  rolagem.
+- Teclado: teclas especiais como keysyms, atalhos com Ctrl/Alt/Super e texto digitado.
+- **Nada disso foi conferido com a mão na janela.**
+
+## 3. Defeito encontrado na auditoria
+
+Arquivo `src/wpe/entrada.rs:50`, `:60` e `:92`. A entrada multiplica as coordenadas e a
+rolagem pela `escala`. Isso estava certo quando a superfície ficava em pixels. Desde o
+commit `24989ab`, a view está em pontos, e a plataforma Wayland do próprio WPE
+(`WPEWaylandSeat.cpp`) manda coordenadas lógicas.
+
+Efeito previsto: na escala 1.25, os cliques caem 25% mais longe da origem da página e a
+rolagem fica 25% mais rápida. A correção é tirar a multiplicação. O sinal da rolagem
+(`SINAL_ROLAGEM = -1`) bate com o do WPE, que inverte o eixo do Wayland.
+
+## 4. Matriz de paridade
+
+Legenda: **Pronto** · **Parcial** · **Pendente** · **Em aberto** (lacuna da API ou
+depende de teste manual).
+
+### 4.1 Navegação, abas e janelas
+
+| Recurso (Jangada atual) | `jangada-wpe` | Onde / observação |
+|---|---|---|
+| Carregar, voltar, avançar, recarregar, parar | **Pronto** | `PaginaWeb` em `wpe/aba.rs` |
+| Recarregar sem cache (Ctrl+Shift+R) | **Parcial** | `recarregar_tudo` existe; sem atalho em `wpe/main.rs` |
+| Barra: sugestões, favoritos, histórico, buscas recentes, buscador configurável | **Pendente** | `main.rs::sugestoes_para`, `endereco`; a do WPE é mínima |
+| Várias abas (Ctrl+T/W/Tab, fixar, reabrir, ordem, faixa) | **Pendente** | `AbaWpe` única. O `Gpu` já aceita várias subsuperfícies (`nova_pagina` → id), mas não esconde nem troca |
+| Várias janelas / janela privada (Ctrl+Shift+N) | **Pendente** | `Motor::new(None)` já cria sessão efêmera; falta UI e várias `WaylandWindow` |
+| Título e progresso na interface | **Parcial** | O `Estado` recebe os dois; a janela não mostra título nem barra de progresso |
+| Favicon | **Pendente** | O WPE não tem `favicon` na `WebView`; vai por `page-icons` / `WebsiteDataManager` |
+| Zoom (Ctrl +/−/0) | **Pendente** | `definir_zoom` existe; agora não conflita mais com a escala |
+| Escala da tela (inclusive fracionária) | **Pronto** | `scale_changed`; conferida só em 1.25 |
+| Diálogos JS (alert, confirm, prompt) | **Pendente** | `connect_script_dialog` existe na crate |
+| Permissões (câmera, microfone, localização, notificação, pointer lock) | **Pendente** | `connect_permission_request` / `query_permission_state` |
+| Pop-ups / `window.open` / nova aba por clique do meio | **Pendente** / **Em aberto** | `connect_create` exige devolver uma `WebView` (não dá para recusar sem ffi); `decide-policy` não ligado |
+| Menu de contexto | **Pendente** | `connect_context_menu` + `HitTestResult` iguais; o menu é do glove-ui |
+| Lista do `<select>` | **Pendente** | O WPE entrega por `connect_show_option_menu`, o app desenha; a Jangada não liga |
+| Escolher arquivo para upload | **Pendente** | `connect_run_file_chooser`; o glove-ui tem `FileBrowser` |
+| Buscar na página (Ctrl+F) | **Pendente** | `FindController` igual |
+| Tela cheia (vídeo, F11) | **Pendente** | O `WPEToplevel` base não implementa `set_fullscreen`; precisa de subclasse + `xdg_toplevel.set_fullscreen` do glove-ui |
+| Notificações da página | **Pendente** | `connect_show_notification` |
+| Processo da página caiu (recuperar) | **Pendente** | `connect_web_process_terminated` |
+| Código-fonte (Ctrl+U) | **Pendente** | `main_resource().data()` igual |
+| Ferramentas do desenvolvedor (Ctrl+Shift+I) | **Em aberto** | Sem `WebInspector` no WPE; hoje só o inspetor remoto (`WEBKIT_INSPECTOR_HTTP_SERVER`) |
+| Imprimir / salvar PDF (Ctrl+P) | **Em aberto** | Não existe `PrintOperation` no WPE |
+| Buffer recusado pela GPU durante o uso | **Em aberto** | `failed` devolve o buffer e avisa no log; não troca para SHM (o processo escolhe ao nascer) e nunca foi exercitado |
+
+### 4.2 Ponte JS ↔ Jangada e extensões
+
+| Recurso | `jangada-wpe` | Observação |
+|---|---|---|
+| `extensoes.rs` (manifesto, instalação, armazenamento) | **Pendente** (portável) | Não depende do motor; falta só entrar no binário |
+| Scripts por mundo, mensagens (`UserContentManager`, `register_script_message_handler`) | **Pendente** | API igual na crate `wpe-webkit` |
+| Esquema `jangada-extension://` (`register_uri_scheme`, seguro e com CORS) | **Pendente** | `WebContext` existe no WPE |
+| `ponte.rs` (respostas às extensões) | **Pendente** | `Origem { view: webkit6::WebView }`: precisa ficar genérico ou ganhar versão WPE |
+| Pop-up das extensões (`janelinha`) | **Pendente** | Hoje é uma `WebView` numa janelinha GTK; no WPE pede outra `WPEView` numa `xdg_popup` com subsuperfície própria |
+| `set_cors_allowlist`, `evaluate_javascript` no mundo da extensão | **Pendente** | API igual |
+
+### 4.3 Privacidade, dados e mídia
+
+| Recurso | `jangada-wpe` | Observação |
+|---|---|---|
+| Sessão persistente, cookies em SQLite, ITP desligado | **Pronto** | `wpe/aba.rs::Motor::new` |
+| Política de cookies de terceiros (`aplicar_cookies`) | **Pendente** | `CookieAcceptPolicy` igual |
+| Escudos (`escudos.rs`: `UserContentFilterStore`, filtros por site) | **Pendente** | Tipos iguais no `wpe-webkit`; o módulo usa `webkit6` |
+| Modo escuro (`UserStyleSheet`), "não rastrear", cor de fundo | **Pendente** | API igual; `set_background_color` usa `wpe_webkit::Color` |
+| Senhas: autopreenchimento + `chaveiro.rs` (Secret Service) | **Pendente** | `chaveiro` independe do motor; o preenchimento usa `evaluate_javascript` |
+| Downloads (lista, destino, cancelar, tentar de novo) | **Pendente** | `NetworkSession::connect_download_started` / `Download` iguais |
+| Torrent (`torrent.rs`) + `magnet:` | **Pendente** | O módulo independe do motor; falta o desvio no `decide-policy` |
+| Soltar arquivos na página (`arquivos.rs`) | **Pendente** | Hoje é `gtk::DropTarget`; no WPE seria o arrastar do glove-ui (`wl_data_device`) + o mesmo JS |
+| Importar dados (`importar.rs`; cookies via `soup::Cookie`) | **Pendente** | Precisa do crate `soup3` + `CookieManager::add_cookie` |
+| Ajustes e página inicial (`ajustes.rs`, `inicio.rs`) | **Pendente** (portáveis) | Independem do motor |
+| Apagar dados de navegação | **Pendente** | `WebsiteDataManager::clear` igual |
+| Copiar imagem | **Pendente** | Hoje via `gdk::Texture`; precisa de outro caminho até a área de transferência |
+| Área de transferência da página (Ctrl+C/V dentro do site) | **Pendente** / **Em aberto** | A `GloveDisplay` não implementa `get_clipboard`; o atalho chega à página, mas não deve sair dela para o sistema (não testado) |
+| Áudio, vídeo, WebRTC, MSE, EME | **Em aberto** | Ajustes ligados; GStreamer presente; nada testado |
+| Corretor ortográfico (pt_BR, en_US) | **Pendente** | Conferir se o WPE do pacote tem o enchant |
+
+### 4.4 Interface e composição com o glove-ui
+
+| Item | Estado | Observação |
+|---|---|---|
+| O que o glove-ui desenha sobre a área da página | **Parcial** | Fica embaixo da subsuperfície: o texto de erro de `wpe/main.rs:153` não aparece com a GPU. Listas e menus (superfícies próprias) ficam por cima |
+| Redimensionar | **Parcial** | O quadro antigo aparece esticado até chegar o novo; não testado com a mão |
+| Cursores | **Parcial** | Só "pointer"/"text" → `Hand`/`Text`; o resto vira seta (o glove-ui não tem mais formas) |
+| Entrada | **Parcial** | O defeito de escala da seção 3. Tecla apertada e solta no mesmo quadro, sem keycode; sem toque, sem IME (`GloveIme` vazio); acentos dependem do texto composto pelo glove-ui |
+| Janela ativa | **Pendente** | `ToplevelState::ACTIVE` fixo, não segue o foco |
+| Imagem pela GPU na tela | **Em aberto** | Sem `screencopy` no Glove; só um olho confere cores, nitidez e alinhamento |
+
+### 4.5 Desempenho, build e pacotes
+
+| Item | Estado | Observação |
+|---|---|---|
+| CPU com animação simples | **Pronto** (medido) | 23% de um núcleo: 7% Jangada, 16% `WPEWebProcess` |
+| CPU em página real (rolar YouTube, notícias) | **Em aberto** | Não medido |
+| A GLib na batida de 8 ms | **Parcial** | Custa ~7% com a página animando; o certo é a GLib entrar no laço do glove-ui (doc 3.3) |
+| Build release do `jangada-wpe` medido | **Pendente** | As medidas foram em build de depuração |
+| Flags do WPE no pacote Slackware | **Parcial** | `ENABLE_WPE_LEGACY_API=OFF` já feito; falta `-DBWRAP_EXECUTABLE=/usr/bin/bwrap` (hoje há um link `/usr/local/bin/bwrap` de contorno) |
+| `preparar.sh`, `ci/*.sh`, `.github/workflows/*`, `debian/control`, `empacotar-*.sh` | **Pendente** | Nenhum cita o WPE; todos exigem WebKitGTK 6.0 + GTK 4 |
+| `ci/motor-slackware.sh` para o WPE | **Pendente** | Descrito no doc (1.5), não feito |
+| Submódulo no GitHub | **Parcial** | Só a branch `-glove-ui-fork` clona; falta PR para `fabioaacarneiro/glove-ui` ou decidir o fork |
+
+## 5. Plano de conclusão
+
+**Fase 0: destravar o que já existe** (curta)
+- **O que fazer:**
+  - corrigir a escala em `src/wpe/entrada.rs`;
+  - mostrar o erro de carregamento fora da área da página (na barra) ou tirar a
+    subsuperfície enquanto há erro;
+  - recompilar o WPE com `-DBWRAP_EXECUTABLE`;
+  - decidir o caminho do submódulo (PR upstream ou fork).
+- **Critério de pronto:** com `JANGADA_WPE_DEBUG=1` numa página real:
+  - clique em link, campo de texto, rolagem no sentido e na velocidade certos;
+  - Ctrl+A/C/V dentro do campo;
+  - acentos;
+  - Alt+←/→;
+  - cursor de mãozinha;
+  - imagem nítida e sem cores trocadas.
+- **Riscos:** precisa de alguém na sessão Wayland.
+
+**Fase 1: o motor WPE com a mesma superfície do `motor.rs`**
+- **O que fazer:** criar `src/motor_wpe.rs` espelhando `motor.rs`, com:
+  - sinais: diálogos, permissões, `create`/`decide-policy`, menu de contexto,
+    `show-option-menu`, `run-file-chooser`, tela cheia, notificações, processo caído,
+    busca, downloads;
+  - `UserContentManager`, mundos, esquema `jangada-extension://`, filtros, folha escura.
+  - Depois, passar as ~57 chamadas `motor::*` do `main.rs` para o `PaginaWeb` e para
+    funções comuns.
+- **Critério de pronto:** o `main.rs` compila com os dois motores escolhidos pela feature,
+  sem `webkit6` fora do `motor.rs`.
+- **Riscos:**
+  - `connect_create` sem recusa (contornar com `decide-policy`/ffi);
+  - `<select>` e escolha de arquivo precisam de UI própria;
+  - favicon por outra API.
+
+**Fase 2: a janela do navegador inteira no WPE**
+- **O que fazer:**
+  - o `main.rs` no glove-ui Wayland (sem `NativeHost`);
+  - várias abas: uma subsuperfície por aba, escondendo as de trás com `attach(None)`;
+  - várias janelas e janela privada;
+  - pop-up das extensões numa `xdg_popup` com `WPEView` própria;
+  - soltar arquivos pelo `wl_data_device`;
+  - `ponte.rs` e `escudos.rs` sem `webkit6`.
+- **Critério de pronto:** os recursos das tabelas 4.1 a 4.3 marcados como Pronto, exceto
+  as lacunas da Fase 4; e o `cargo test` dos dois binários passando.
+- **Riscos:**
+  - **glove-ui:** a ordem e o recorte das subsuperfícies com os desenhos por cima;
+  - **WPE:** a área de transferência da página (`WPEClipboard` ↔ `wl_data_device`).
+
+**Fase 3: entrada e laço de eventos completos** (glove-ui)
+- **O que fazer:**
+  - um gancho de entrada crua no `ui/` (tecla apertada e solta com keycode/keysym,
+    repetição, `axis_source`, toque);
+  - IME por `zwp_text_input_v3` no `GloveIme`;
+  - o estado ativo da janela seguindo o foco;
+  - a GLib integrada ao calloop no lugar da batida.
+- **Critério de pronto:**
+  - jogos e editores web recebem keydown/keyup corretos;
+  - CJK e acentos compostos funcionam;
+  - CPU perto de 0% com a página parada.
+- **Riscos:** o Glove precisa oferecer `zwp_text_input_v3` (conferir com `wayland-info`).
+
+**Fase 4: lacunas do WPE**
+- **O que fazer:**
+  - **Imprimir/PDF:** gerar PDF pela página, com `window.print()` interceptado +
+    renderização própria, ou uma ferramenta externa.
+  - **Ferramentas do desenvolvedor:** o inspetor remoto aberto numa aba.
+  - **Copiar imagem:** por pixels.
+- **Critério de pronto:** Ctrl+P e Ctrl+Shift+I fazem algo útil e documentado.
+- **Riscos:** sem API equivalente no WPE 2.54.
+
+**Fase 5: desempenho**
+- **O que fazer:**
+  - medir em build release, em páginas reais (rolagem, vídeo 1080p, WebRTC);
+  - testar o `WPEScreen` com a taxa real da tela;
+  - sincronização explícita quando o Glove tiver `wp_linux_drm_syncobj_v1`;
+  - exercitar o `failed` do DMA-BUF.
+- **Critério de pronto:** rolagem a 60 quadros/s e CPU abaixo da do WebKitGTK nas mesmas
+  páginas.
+- **Riscos:** driver/compositor; tamanho do vídeo com subsuperfícies.
+
+**Fase 6: build e pacotes**
+- **O que fazer:**
+  - `preparar.sh`, `ci/*`, `ci/motor-slackware.sh` com `-DPORT=WPE` e as flags certas;
+  - workflows e dependências dos pacotes (`wpewebkit`, `libwpewebkit-2.0-1`);
+  - trocar o binário principal quando a paridade fechar.
+- **Critério de pronto:** um pacote instalável em cada distribuição que roda o
+  `jangada-wpe` como `jangada`.
+- **Riscos:**
+  - o WPE 2.54 empacotado nas distribuições (versão e Platform API ligada);
+  - o caminho do `bwrap` no pacote.
