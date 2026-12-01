@@ -145,7 +145,7 @@ mod imp {
             let tipo = (dmabuf.is_some(), buffer.width(), buffer.height());
             if super::depurar() && self.visto.replace(tipo) != tipo {
                 let caminho = if dmabuf.is_some() { "DMA-BUF/GPU" } else { "SHM/CPU" };
-                eprintln!("jangada-wpe: quadros {}x{} px por {caminho} ({})", tipo.1, tipo.2, buffer.type_().name());
+                eprintln!("jangada: quadros {}x{} px por {caminho} ({})", tipo.1, tipo.2, buffer.type_().name());
             }
             let gpu = self.gpu.borrow().clone();
             if let Some((gpu, id)) = gpu {

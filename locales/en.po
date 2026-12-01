@@ -72,8 +72,8 @@ msgstr "Could not download {}"
 msgid "Não foi possível abrir a página"
 msgstr "The page could not be opened"
 
-msgid "O navegador do Glove OS. Motor: WebKitGTK {}, o do sistema (as correções de segurança chegam pelas atualizações da distribuição). Leve: a placa de vídeo desenha as páginas e nada fica rodando de fundo."
-msgstr "The Glove OS browser. Engine: WebKitGTK {}, the system one (security fixes arrive with your distribution's updates). Light: the GPU draws the pages and nothing runs in the background."
+msgid "O navegador do Glove OS. Motor: {}, o do sistema (as correções de segurança chegam pelas atualizações da distribuição). Leve: a placa de vídeo desenha as páginas e nada fica rodando de fundo."
+msgstr "The Glove OS browser. Engine: {}, the system one (security fixes arrive with your distribution's updates). Light: the GPU draws the pages and nothing runs in the background."
 
 msgid "Recarregar"
 msgstr "Reload"
@@ -852,3 +852,12 @@ msgstr "The torrent helper did not start."
 
 msgid "Limpar Buscas Recentes"
 msgstr "Clear Recent Searches"
+
+msgid "Imprimir ainda não funciona com o motor WPE."
+msgstr "Printing does not work with the WPE engine yet."
+
+msgid "Salvar em PDF ainda não funciona com o motor WPE."
+msgstr "Saving as PDF does not work with the WPE engine yet."
+
+msgid "As Ferramentas do Desenvolvedor ainda não abrem com o motor WPE."
+msgstr "The Developer Tools do not open with the WPE engine yet."

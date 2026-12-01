@@ -305,30 +305,70 @@ libepoxy, libgbm/libdrm (DMA-BUF), libxkbcommon, Skia (embutido no WebKit 2.46+)
 
 ### 3.1 A fronteira do motor
 
-- `src/motor_comum.rs`: o que não depende do motor (compilado nos dois binários):
-  `Dialogo`, `Contexto`, os eventos de uma aba e o contrato `PaginaWeb` (carregar, voltar,
-  avançar, recarregar, parar, zoom, executar script, estado). O `motor.rs` (WebKitGTK)
-  reexporta os tipos e implementa `PaginaWeb` para `webkit6::WebView`; o backend WPE a
-  implementa para a aba dele. A migração do `main.rs` para o contrato é gradual: cada uso
-  direto de `p.view.*` que passa a chamar o `PaginaWeb` é um passo que compila nos dois.
-- Features do `Cargo.toml`: `motor-gtk` (padrão: `webkit6` + `glove-ui/gtk`, binário
-  `jangada`) e `motor-wpe` (`wpe-webkit` + `wpe-platform` + `glib`, glove-ui **sem** GTK,
-  binário `jangada-wpe`). O `cargo build` de sempre não muda.
+Um binário, `jangada`, e um motor por vez, escolhido pela feature: `motor-gtk` (o padrão:
+`webkit6` + `glove-ui/gtk`) ou `motor-wpe` (`wpe-webkit` + `wpe-platform` + `glib`/`gio` +
+`soup3` + `wayland-protocols`, glove-ui **sem** GTK):
+`cargo build --no-default-features --features motor-wpe`. Os dois juntos (ou nenhum)
+param num `compile_error!` do `main.rs`.
 
-### 3.2 O primeiro corte vertical (`src/wpe/`)
+- `src/motor.rs`: **o mesmo nos dois motores.** As crates `webkit6` e `wpe-webkit` vêm da
+  mesma GIR e têm a mesma API: o módulo usa `wk` (a crate do motor escolhido), `glib`,
+  `gio` e `motor::prelude` (o `webkit6` tem um `prelude`; o `wpe-webkit` põe as traits na
+  raiz), e o resto do programa só fala com `crate::motor`. O que é do GTK fica em `cfg`
+  (o `NativeHost`, os controladores de evento da página, `gdk::Texture`, `gdk::RGBA`,
+  `PrintOperation`, o inspetor, `HardwareAccelerationPolicy`); o que é do WPE chama o
+  `motor_wpe.rs`. Diferenças das crates resolvidas aqui:
+  - `create`: pelo GObject (`connect_local`), para poder devolver `None` (recusar) nos
+    dois (a crate do WPE só deixa devolver uma `WebView`);
+  - os métodos da `NavigationAction` pedem `&mut` no WPE;
+  - o construtor da `WebView` não é exportado pelo `webkit6` (`construir!`, uma macro);
+  - `functions::*_version` e `user_media_permission_is_for_*`: pela ffi no WPE;
+  - `WebsiteDataManager::clear` da crate `wpe-webkit` **está vazio** (não chama o motor):
+    pela ffi (`motor_wpe::apagar_dados`).
+- `src/motor_wpe.rs`: a plataforma da Jangada para o WPE (3.2).
+- O contrato comum para o `main.rs`: `motor::Lugar` (onde as páginas ficam na janela:
+  `da_janela`, `pôr`, `medir`, `tirar`, `desenhar`, `entrada`), `motor::{focar, tem_foco,
+  editar, imagem_rgba, versao, redesenhar, NOME}`. No GTK, `Lugar` é o `NativeHost`.
+- `src/motor_comum.rs`: `Dialogo`, `Contexto`, `AGENTE`, `Estado`, `PaginaWeb`.
+- Os outros módulos (`ponte`, `escudos`, `arquivos`, `ajustes`, `torrent`) usam
+  `crate::motor::{wk, glib, gio, WebView, redesenhar}`: nenhum `webkit6` fora do
+  `motor.rs`. O `arquivos.rs` tem a parte do GTK (`DropTarget`, a área de transferência
+  do GDK) e a do WPE (texto e arquivos colados, arquivos soltos, entregues à página).
 
-- `plataforma.rs`: `GloveDisplay` (subclasse de `wpe_platform::Display`) e `GloveView`
-  (subclasse de `wpe_platform::View`). `render_buffer` guarda o `Buffer`, avisa a janela
-  (`glove_ui` acorda pelo `tick`), e a janela converte (`import_to_pixels`) para um
-  `Pixmap`, desenha e devolve (`buffer_rendered` + `buffer_released`), que libera o
-  quadro seguinte do motor.
-- `aba.rs`: a `WebView` com `display(&GloveDisplay)`, sessão, ajustes e sinais (título,
-  endereço, carregando, progresso) num estado lido pela janela.
-- `entrada.rs`: `ui::Input` → `wpe_platform::Event` (movimento, botões 1/2/3 com contagem
-  de cliques, rolagem precisa, teclas especiais e texto digitado como keysyms).
-- `main.rs`: uma janela do glove-ui (Wayland puro) com a barra de endereço e a página
-  embaixo; o tamanho da área (em pontos) vira `View::resized` e a escala da tela vai para
-  o `WPEToplevel` da janela (`scale_changed`): o quadro chega em pixels de tela.
+### 3.2 A plataforma do WPE (`src/motor_wpe.rs`, `src/wpe/`)
+
+- `motor_wpe.rs`:
+  - a `GloveDisplay` (uma por processo) e o `WPEToplevel` da janela; ao subir o motor,
+    `gpu::negociar` (3.4) decide GPU ou CPU;
+  - `Lugar`: cada aba ganha uma subsuperfície **embaixo** da janela, que aparece pelo
+    buraco transparente que a Jangada deixa no lugar da página (o mesmo `clear_rect` do
+    GTK). Assim tudo o que a Jangada desenha por cima da página (sugestões da barra, o
+    balão do link, a janelinha das extensões, a faixa de pergunta) continua por cima. A
+    aba escolhida fica mapeada e no lugar; as outras são desmapeadas (o motor para de
+    desenhá-las) e a subsuperfície delas sai da tela. A janelinha de extensão é uma página
+    a mais no mesmo esquema (`medir` enquanto ela se mede, fora da tela). Sem GPU, o
+    quadro da CPU é desenhado no lugar do buraco.
+  - a entrada: o mouse e as teclas da janela vão para a página escolhida (ou para a
+    janelinha, com o mouse em cima ou o teclado nela), menos os atalhos da Jangada
+    (`main.rs::teclas` usa o `native_key` do GTK); o mouse anota onde está (o menu de
+    contexto abre ali) e o clique fecha a janelinha.
+  - a área de transferência é a do glove-ui (o WPE não tem uma sem `WPEClipboard`): Ctrl+C
+    e Ctrl+X leem a seleção por script e vão para `ui.copy`; Ctrl+V pede
+    `ui.request_paste_files` e entrega à página texto (o evento `paste` com
+    `clipboardData` e, se ninguém tratar, `insertText`) ou arquivos (`File`s, como no
+    GTK). Arquivos soltos na janela (`ui.take_drop`) viram `dragenter`/`dragover`/`drop`.
+    Copiar imagem: o arquivo baixado vai para `ui.copy_files`.
+  - a lista do `<select>` (`show-option-menu`) vira um menu de contexto do Glove embaixo
+    do campo; o `<input type=file>` (`run-file-chooser`) abre a folha Abrir do glove-ui
+    (um arquivo por vez).
+  - o ícone do site: `page-icons` (o WPE não tem `favicon`); a cor de fundo: `WebKitColor`
+    pela ffi.
+- `wpe/plataforma.rs`: `GloveDisplay`, `GloveView` (DMA-BUF para a subsuperfície, SHM
+  para a janela, o cursor pedido), `GloveIme` (vazio).
+- `wpe/gpu.rs`: a negociação e a apresentação (3.4).
+- `wpe/entrada.rs`: `ui::Input` → `wpe_platform::Event` (movimento, botões 1/2/3 com
+  contagem de cliques, rolagem precisa, teclas especiais e texto digitado como keysyms),
+  em pontos.
 
 ### 3.3 O ciclo de eventos
 
@@ -409,50 +449,32 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
 ## 4. Estado (branch `port/wpe-webkit`)
 
 ### O que compila e roda (conferido nesta máquina, WPE 2.54.3 instalado)
-- `cargo test` (padrão, WebKitGTK): limpo, 33 testes passando, o binário `jangada` igual
-  a antes. glove-ui (`ui/`, com e sem a feature `gtk`): limpo, 13 testes passando.
-- `cargo build --no-default-features --features motor-wpe --bin jangada-wpe`: sem erros
-  nem avisos; `cargo test` do mesmo binário: 7 testes passando.
-- `jangada-wpe` abre no Wayland (compositor Glove, escala 1.25) pelo **caminho da GPU**:
-  quadros `WPEBufferDMABuf` de 1375×900 px para a área de 1100×720 pontos, numa
-  subsuperfície. Com uma animação por `requestAnimationFrame` (página local): 60 quadros/s
-  estáveis, e os descritores do processo ficam parados (39–40 em 27 s, nenhum DMA-BUF a
-  mais).
-- CPU nessa animação (build de depuração, 6 s, a árvore toda de processos):
+- `cargo test` (padrão, WebKitGTK): limpo, 33 testes passando. glove-ui (`ui/`, com e sem
+  a feature `gtk`): limpo, 13 testes passando.
+- `cargo build --no-default-features --features motor-wpe`: o **navegador inteiro**
+  (`jangada`) no WPE, sem erros nem avisos; `cargo test` do mesmo: 39 testes passando.
+- `jangada --private https://example.com` (WPE) abre pelo caminho da GPU: a página na
+  área de 1100×688 pontos embaixo das barras da Jangada, quadros `XR24` +
+  `INTEL_Y_TILED_CCS` de 1375×860 px.
+- Medido antes (o corte vertical, mesma plataforma), numa animação por
+  `requestAnimationFrame` (build de depuração, 6 s, a árvore toda de processos):
 
-  | caminho | quadros/s | CPU total | `jangada-wpe` | `WPEWebProcess` |
+  | caminho | quadros/s | CPU total | Jangada | `WPEWebProcess` |
   |---|---|---|---|---|
   | DMA-BUF/GPU | 60 | 23% de um núcleo | 7% | 16% |
   | SHM/CPU (`JANGADA_WPE_SHM=1`) | menos de 3 | 101% | 99% | 1% |
 
   No SHM a Jangada converte e copia cada quadro duas vezes e o glove-ui ainda procura o
   que mudou: a janela não dá conta, e a página espera.
-- `JANGADA_WPE_DEBUG=1` mostra o caminho, os formatos, os buffers, o ritmo e o
-  carregamento (3.4).
-- Misturar os motores (`--features motor-wpe` sem `--no-default-features`) para no
-  `compile_error!` do `src/wpe/main.rs`: o glove-ui com GTK não serve para o WPE.
+- Com a tela travada e apagada (DPMS do Glove), o compositor não desenha e não manda
+  `frame` a ninguém: a página para no primeiro quadro até a tela acender (normal; não é
+  falha do caminho da GPU).
+- `JANGADA_WPE_DEBUG=1` mostra o caminho, os formatos, os buffers e o ritmo (3.4).
 
 O WPE do sistema precisa de: `-DENABLE_WPE_PLATFORM=ON -DENABLE_WPE_LEGACY_API=OFF` (sem
 isso o `.pc` exige a libwpe) e o `bwrap` no caminho gravado na biblioteca
 (`-DBWRAP_EXECUTABLE=/usr/bin/bwrap`; o pacote atual procura `/usr/local/bin/bwrap`, e
 sem ele o processo da página aborta em "Failed to start dbus proxy").
-
-### O que existe no corte vertical (`src/wpe/`)
-- `plataforma.rs`: `GloveDisplay` (placa e formatos do compositor, ou nenhum: SHM),
-  `GloveView` (manda os quadros DMA-BUF para a subsuperfície; os SHM, guarda para a
-  janela; guarda o cursor pedido), `GloveIme` (vazio); conversão BGRA → `Pixmap`.
-- `gpu.rs`: a fila Wayland da Jangada, a negociação, a subsuperfície e os `wl_buffer`
-  (3.4).
-- `aba.rs`: `Motor` (sessão com cookies SQLite em `~/.local/share/jangada/WPE`, ajustes
-  iguais aos do `motor.rs`, o `AGENTE`, o `WPEToplevel` da janela), `AbaWpe` (a
-  `WebView` com `display`, título, endereço, carregando, progresso, erro;
-  `redimensionar`), `PaginaWeb` para a `WebView`.
-- `entrada.rs`: entrar/sair, mover, botões esquerdo/meio/direito com contagem de
-  cliques, rolagem (precisa, na escala), teclas especiais, atalhos com Ctrl/Alt/Super e
-  texto digitado como keysyms.
-- `main.rs`: a janela (barra de endereço com Enter, Alt+←/→, F5, Esc para parar), a
-  página criada no primeiro quadro (depois da negociação), o cursor da página e a GLib
-  girando no `tick`.
 
 ### O que ainda não foi conferido (pede a sessão Wayland com alguém olhando)
 - **A imagem na tela pelo caminho da GPU**: o Glove não tem captura de tela

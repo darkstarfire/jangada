@@ -16,7 +16,7 @@ use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
 use adblock::lists::{FilterSet, ParseOptions};
-use glove_ui::gtk::glib;
+use crate::motor::glib;
 
 /// As listas: (arquivo, endereço).
 const LISTAS: [(&str, &str); 5] = [
@@ -83,7 +83,7 @@ fn textos_das_listas() -> Vec<String> {
 /// listas estão velhas, uma linha à parte baixa as listas e converte, e o WebKit compila.
 pub fn iniciar() {
     let dir = pasta();
-    let store = webkit6::UserContentFilterStore::new(&dir.join("compiled").to_string_lossy());
+    let store = crate::motor::wk::UserContentFilterStore::new(&dir.join("compiled").to_string_lossy());
     let ids: Vec<String> = std::fs::read_to_string(dir.join("filters.txt")).unwrap_or_default().lines().map(str::to_string).filter(|l| !l.is_empty()).collect();
     carregar(store.clone(), ids.clone(), Vec::new());
     let velhas = LISTAS.iter().any(|(f, _)| velho(&dir.join(f)));
@@ -118,7 +118,7 @@ pub fn iniciar() {
 /// Converts the lists into rules in another thread (it takes a few seconds: on the first
 /// opening, in the main thread, the window froze) and compiles them in the main one (the
 /// WebKit only compiles there).
-fn montar_e_compilar(store: webkit6::UserContentFilterStore) {
+fn montar_e_compilar(store: crate::motor::wk::UserContentFilterStore) {
     let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
     std::thread::spawn(move || {
         let _ = tx.send(montar(&textos_das_listas()));
@@ -134,7 +134,7 @@ fn montar_e_compilar(store: webkit6::UserContentFilterStore) {
 }
 
 /// Abre os filtros guardados (um por vez); sem nenhum, compila o que houver.
-fn carregar(store: webkit6::UserContentFilterStore, mut faltam: Vec<String>, mut prontos: Vec<webkit6::UserContentFilter>) {
+fn carregar(store: crate::motor::wk::UserContentFilterStore, mut faltam: Vec<String>, mut prontos: Vec<crate::motor::wk::UserContentFilter>) {
     if faltam.is_empty() {
         if prontos.is_empty() {
             montar_e_compilar(store);
@@ -145,7 +145,7 @@ fn carregar(store: webkit6::UserContentFilterStore, mut faltam: Vec<String>, mut
     }
     let id = faltam.remove(0);
     let s2 = store.clone();
-    store.load(&id, None::<&webkit6::gio::Cancellable>, move |r| match r {
+    store.load(&id, None::<&crate::motor::gio::Cancellable>, move |r| match r {
         Ok(f) => {
             prontos.push(f);
             carregar(s2, faltam, prontos);
@@ -156,8 +156,8 @@ fn carregar(store: webkit6::UserContentFilterStore, mut faltam: Vec<String>, mut
 }
 
 /// O WebKit compila as regras (cada pedaço vira um filtro guardado) e elas passam a valer.
-fn compilar(store: webkit6::UserContentFilterStore, pedacos: Vec<String>) {
-    fn proximo(store: webkit6::UserContentFilterStore, mut resto: Vec<(String, String)>, mut prontos: Vec<webkit6::UserContentFilter>, ids: Vec<String>) {
+fn compilar(store: crate::motor::wk::UserContentFilterStore, pedacos: Vec<String>) {
+    fn proximo(store: crate::motor::wk::UserContentFilterStore, mut resto: Vec<(String, String)>, mut prontos: Vec<crate::motor::wk::UserContentFilter>, ids: Vec<String>) {
         if resto.is_empty() {
             let _ = std::fs::write(pasta().join("filters.txt"), ids.join("\n"));
             crate::motor::usar_filtros(prontos);
@@ -165,7 +165,7 @@ fn compilar(store: webkit6::UserContentFilterStore, pedacos: Vec<String>) {
         }
         let (id, json) = resto.remove(0);
         let s2 = store.clone();
-        store.save(&id, &glib::Bytes::from_owned(json.into_bytes()), None::<&webkit6::gio::Cancellable>, move |r| {
+        store.save(&id, &glib::Bytes::from_owned(json.into_bytes()), None::<&crate::motor::gio::Cancellable>, move |r| {
             match r {
                 Ok(f) => prontos.push(f),
                 Err(e) => eprintln!("jangada: escudos: {e}"),

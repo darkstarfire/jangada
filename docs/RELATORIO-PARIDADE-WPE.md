@@ -16,6 +16,7 @@ O resumo:
 | Fase | Estado | Commit |
 |---|---|---|
 | 0: destravar | **Feita** (falta a conferência com a mão) | ver 0.1 |
+| 1: o motor WPE com a superfície do `motor.rs` | **Feita** (o navegador inteiro compila e abre no WPE) | ver 1.1 |
 
 ### 0.1 Fase 0
 - `src/wpe/entrada.rs`: sem a escala (coordenadas e rolagem em pontos, como a plataforma
@@ -29,6 +30,28 @@ O resumo:
   mantém a máquina (hoje há o link `/usr/local/bin/bwrap`).
 - Submódulo: alinhado nesta branch (`darkstarfire/glove-ui`, `jangada/wpe-dmabuf`).
 - **Teste manual pendente** (sessão Wayland): o critério da seção 5, Fase 0.
+
+### 1.1 Fase 1
+- `src/motor.rs` ficou **genérico** (`wk` = `webkit6` ou `wpe_webkit`; o GTK em `cfg`) em vez
+  de um `motor_wpe.rs` com 1700 linhas repetidas: as duas crates têm a mesma API. O que
+  é só do WPE está em `src/motor_wpe.rs` (a plataforma: página na janela, entrada, área
+  de transferência, `<select>`, escolher arquivo, ícone, cor de fundo). Diferenças das
+  crates: ver `docs/PORTE-WPE.md`, 3.1 (inclui um defeito do `wpe-webkit`: o
+  `WebsiteDataManager::clear` não faz nada; a Jangada chama a ffi).
+- Todos os sinais do `motor.rs` valem no WPE: diálogos, permissões, `create` (com recusa)
+  e `decide-policy`, menu de contexto, tela cheia, notificações, processo caído, busca,
+  downloads, scripts e mundos, `jangada-extension://`, filtros, modo escuro. E os do WPE:
+  `show-option-menu` e `run-file-chooser`.
+- `src/main.rs` compila nos dois motores e fala com a página por `motor::Lugar`,
+  `motor::{focar, tem_foco, editar}`; `ponte.rs`, `escudos.rs`, `arquivos.rs`,
+  `ajustes.rs`, `torrent.rs` sem `webkit6`. O binário de teste `jangada-wpe` saiu: o
+  `jangada` com `--features motor-wpe` é o navegador inteiro.
+- Testes: GTK 33, WPE 39 (os dois limpos, sem avisos).
+- **Ficou para a sessão Wayland** (a tela estava travada e apagada durante a fase:
+  sem `frame` do compositor): a página animando, cliques, teclas, colar, `<select>`,
+  enviar arquivo, a janelinha das extensões.
+- **Sem saída no WPE 2.54**: imprimir/PDF e o inspetor numa janela (avisam e ficam para a
+  Fase 4).
 
 ## 1. Estado do Git
 

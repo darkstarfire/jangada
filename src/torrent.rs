@@ -189,7 +189,7 @@ fn atualizar_agora() {
 /// Pede um quadro novo à janela. Esta linha não é a da janela: o pedido vai pelo laço
 /// principal (chamar o kit daqui derruba a Jangada).
 fn acordar() {
-    glove_ui::gtk::glib::MainContext::default().invoke(glove_ui::redraw_soon);
+    crate::motor::glib::MainContext::default().invoke(crate::motor::redesenhar);
 }
 
 fn ler_lista(r: &Value) -> Vec<Info> {

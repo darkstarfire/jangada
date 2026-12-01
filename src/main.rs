@@ -1,4 +1,5 @@
-//! Jangada: o navegador do Glove OS. O motor é o WebKitGTK do sistema (veja `motor`); a
+//! Jangada: o navegador do Glove OS. O motor é o WebKitGTK ou o WPE WebKit do sistema
+//! (veja `motor`, e `motor_wpe` para a plataforma do WPE); a
 //! janela, as abas, a barra de endereço, as Preferências e as páginas da própria Jangada
 //! (início, erro) são do Glove, no visual clássico ou no moderno. Feita para pesar pouco:
 //! a página é desenhada pela placa de vídeo e, parada, a Jangada não gasta processador.
@@ -18,22 +19,39 @@ mod ponte;
 mod senhas;
 mod torrent;
 
+#[cfg(all(feature = "motor-gtk", feature = "motor-wpe"))]
+compile_error!("um motor por vez: o padrão (motor-gtk) ou --no-default-features --features motor-wpe");
+#[cfg(not(any(feature = "motor-gtk", feature = "motor-wpe")))]
+compile_error!("escolha o motor: a feature motor-gtk (o padrão) ou motor-wpe");
+
+// A plataforma da Jangada para o WPE: a página na janela Wayland do glove-ui.
+#[cfg(feature = "motor-wpe")]
+#[path = "wpe/entrada.rs"]
+mod entrada;
+#[cfg(feature = "motor-wpe")]
+#[path = "wpe/gpu.rs"]
+mod gpu;
+#[cfg(feature = "motor-wpe")]
+mod motor_wpe;
+#[cfg(feature = "motor-wpe")]
+#[path = "wpe/plataforma.rs"]
+mod plataforma;
+
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ajustes::Ajustes;
-use glove_ui::gtk::prelude::*;
-use webkit6::prelude::*;
-use webkit6::WebView;
 use glove_config::tr;
+use motor::prelude::*;
+use motor::WebView;
 use glove_ui::{
     paint::{draw::*, icons::Glyph, tiny_skia, Color, Fonts},
     run, App, Column, Cursor, Menu, MenuItem, Rect, TableRow, TableState, TableStyle, Ui, WindowOptions, SEGMENT_H, SEGMENT_W,
 };
 
-use glove_ui::gtk::glib;
+use motor::glib;
 use motor::Shared;
 use motor_comum::PaginaWeb;
 
@@ -84,7 +102,7 @@ fn mostrar_na_pasta(arquivo: &std::path::Path) {
     if Command::new("glove-files").arg("--show").arg(arquivo).spawn().is_ok() {
         return;
     }
-    let uri = webkit6::gio::File::for_path(arquivo).uri().to_string();
+    let uri = motor::gio::File::for_path(arquivo).uri().to_string();
     let arquivo = arquivo.to_path_buf();
     std::thread::spawn(move || {
         let ok = Command::new("gdbus")
@@ -299,7 +317,7 @@ struct Aba {
 /// Um prompt() de uma página à espera do texto (numa janela própria).
 struct Pergunta {
     pagina: std::rc::Weak<std::cell::RefCell<motor::Pagina>>,
-    dialogo: webkit6::ScriptDialog,
+    dialogo: motor::wk::ScriptDialog,
     site: String,
     mensagem: String,
     texto: String,
@@ -418,6 +436,9 @@ struct Navegador {
     tor_magnet: String,
     tor_magnet_foco: bool,
     tor_folha: Option<glove_ui::FileBrowser>,
+    /// WPE: a folha de escolher o arquivo que a página pediu (`<input type=file>`).
+    #[cfg(feature = "motor-wpe")]
+    arq_folha: Option<glove_ui::FileBrowser>,
     tor_msg: Option<String>,
     tor_remover: Option<usize>,
     tor_lido: Instant,
@@ -441,7 +462,8 @@ struct Navegador {
     /// O prompt() de uma página à espera da resposta.
     pergunta_js: Option<Pergunta>,
     /// O lugar das páginas na janela (embaixo do desenho da Jangada).
-    host: Option<glove_ui::NativeHost>,
+    /// Onde as páginas ficam na janela (o `NativeHost` no GTK, as subsuperfícies no WPE).
+    lugar: Option<motor::Lugar>,
     /// A aba que está na janela agora (as outras ficam escondidas).
     a_vista: Option<WebView>,
     /// Preferências ▸ Senhas: as guardadas (sem os segredos), a escolhida, a rolagem e a
@@ -553,7 +575,7 @@ impl Navegador {
             p.borrow_mut().dialog = None;
         }
         self.mudou = true;
-        glove_ui::redraw_soon();
+        motor::redesenhar();
     }
 
     /// A janela de um prompt(): a mensagem da página, o campo do texto, Cancelar e OK.
@@ -650,8 +672,8 @@ impl Navegador {
             }
         }
         let v = a.p.borrow().view.clone();
-        if let Some(h) = &self.host {
-            h.remove(&v);
+        if let Some(l) = self.lugar.as_mut() {
+            l.tirar(&v);
         }
         if self.a_vista.as_ref() == Some(&v) {
             self.a_vista = None;
@@ -662,7 +684,7 @@ impl Navegador {
         // não pode sobrar depois dela).
         if self.pergunta_js.as_ref().is_some_and(|q| q.pagina.upgrade().is_some_and(|p| std::rc::Rc::ptr_eq(&p, &a.p))) {
             self.pergunta_js = None;
-            glove_ui::redraw_soon();
+            motor::redesenhar();
         }
         drop(a);
         motor::fechar_pagina(&v, divide);
@@ -735,7 +757,7 @@ impl Navegador {
         let b = self.view();
         let editar = |c: &str| {
             if let Some(v) = &b {
-                v.execute_editing_command(c);
+                motor::editar(v, c);
             }
         };
         match combo {
@@ -1486,23 +1508,13 @@ impl Navegador {
     /// A página da aba atual na janela (no lugar `area`); as outras abas ficam escondidas
     /// (o motor para de desenhá-las).
     fn pôr_pagina(&mut self, area: Rect) {
-        let Some(host) = self.host.clone() else { return };
         let atual = self.view();
+        let escala = self.escala;
+        let Some(lugar) = self.lugar.as_mut() else { return };
         for a in &self.abas {
             let v = a.p.borrow().view.clone();
             let escolhida = Some(&v) == atual.as_ref();
-            // As outras abas saem da tela (o motor para de desenhá-las), mas ficam com o
-            // lugar marcado: a página de uma aba aberta por trás carrega já no tamanho
-            // certo. Escondidas de vez, carregavam com tamanho zero, e alguns sites
-            // montavam o layout errado. (Antes de entrar na janela, para não piscar.)
-            if v.is_child_visible() != escolhida {
-                v.set_child_visible(escolhida);
-            }
-            // O tamanho das escondidas só muda quando forem escolhidas (redimensionar a
-            // janela não refaz o layout de todas as abas).
-            if v.parent().is_none() || escolhida {
-                host.place(&v, area.x, area.y, area.w, area.h);
-            }
+            lugar.pôr(&v, area, escala, escolhida);
         }
         if self.a_vista != atual {
             self.a_vista = atual.clone();
@@ -1528,12 +1540,25 @@ impl Navegador {
     /// As teclas que chegaram ao kit (o teclado nas barras da Jangada, ou um item da
     /// barra de menu): os atalhos da Jangada. Com o teclado na página, os atalhos chegam
     /// por `native_key` (antes de a página recebê-los).
-    fn teclas(&mut self, ui: &mut Ui) {
+    /// No WPE as teclas chegam todas aqui (a página não tem teclado próprio): com o foco na
+    /// página, os atalhos da Jangada são tratados como no `native_key` do GTK e o resto vai
+    /// para a página. Devolve as teclas usadas pela Jangada (não chegam à página).
+    fn teclas(&mut self, ui: &mut Ui) -> Vec<String> {
         // Num campo da Jangada (endereço, busca), copiar e colar são do campo.
         let pagina = !ui.has_focus();
+        #[allow(unused_mut)]
+        let mut usadas = Vec::new();
         for k in ui.keys().to_vec() {
+            #[cfg(feature = "motor-wpe")]
+            if pagina {
+                if self.native_key(&k.combo) {
+                    usadas.push(k.combo.clone());
+                }
+                continue;
+            }
             self.atalho(&k.combo, pagina);
         }
+        usadas
     }
 
     /// O menu de contexto que a página pediu (link, seleção, campo).
@@ -1586,7 +1611,7 @@ impl Navegador {
         let b = self.view();
         let editar = |cmd: &str| {
             if let Some(v) = &b {
-                v.execute_editing_command(cmd);
+                motor::editar(v, cmd);
             }
         };
         match id {
@@ -3138,25 +3163,25 @@ impl Navegador {
         self.popup_ancora = ancora;
         ponte::POPUP.with(|p| *p.borrow_mut() = Some(ponte::Popup { ext: e.id.clone(), view, tamanho: None, fechar: false, focada: false, desde: Instant::now() }));
         self.mudou = true;
-        glove_ui::redraw_soon();
+        motor::redesenhar();
     }
 
     fn fechar_popup(&mut self) {
         let Some(p) = ponte::POPUP.with(|p| p.borrow_mut().take()) else { return };
-        if let Some(h) = &self.host {
-            h.remove(&p.view);
+        if let Some(l) = self.lugar.as_mut() {
+            l.tirar(&p.view);
         }
         // O processo da janelinha é só dela.
         p.view.terminate_web_process();
         self.popup_rect = None;
         self.focar_pagina = true;
         self.mudou = true;
-        glove_ui::redraw_soon();
+        motor::redesenhar();
     }
 
     /// A janelinha, se o teclado estiver nela.
     fn popup_com_foco(&self) -> Option<WebView> {
-        ponte::POPUP.with(|p| p.borrow().as_ref().filter(|p| p.view.has_focus()).map(|p| p.view.clone()))
+        ponte::POPUP.with(|p| p.borrow().as_ref().filter(|p| motor::tem_foco(&p.view)).map(|p| p.view.clone()))
     }
 
     /// A janelinha da extensão: embaixo do botão dela, no tamanho que a página pediu (até
@@ -3175,7 +3200,8 @@ impl Navegador {
             self.fechar_popup();
             return;
         }
-        let Some(host) = self.host.clone() else { return };
+        let escala = self.escala;
+        let Some(lugar) = self.lugar.as_mut() else { return };
         // O botão pode ter mudado de lugar (a janela mudou de tamanho).
         if let Some((_, r)) = self.ext_botoes.iter().find(|(i, _)| *i == ext) {
             self.popup_ancora = *r;
@@ -3185,7 +3211,7 @@ impl Navegador {
         // logo, um tamanho padrão.
         let medida = tamanho.or_else(|| (desde.elapsed() > Duration::from_millis(700)).then_some((360.0, 240.0)));
         let Some((pw, ph)) = medida else {
-            host.place(&view, w + 50.0, 0.0, 400.0, 300.0);
+            lugar.medir(&view, Rect::new(w + 50.0, 0.0, 400.0, 300.0), escala);
             ui.wake_after(Duration::from_millis(60));
             return;
         };
@@ -3201,11 +3227,12 @@ impl Navegador {
         }
         let borda = if ui.theme.dark { rgba(90, 90, 96, 255) } else { rgba(170, 170, 176, 255) };
         ui.c.fill(rrect(x - 1.0, y - 1.0, pw + 2.0, ph + 2.0, 5.0), &solid(borda));
-        ui.c.clear_rect(x, y, pw, ph);
-        host.place(&view, x, y, pw, ph);
-        self.popup_rect = Some(Rect::new(x, y, pw, ph));
+        let r = Rect::new(x, y, pw, ph);
+        lugar.desenhar(ui, Some(&view), r);
+        lugar.pôr(&view, r, escala, true);
+        self.popup_rect = Some(r);
         if !focada {
-            view.grab_focus();
+            motor::focar(&view);
             ponte::POPUP.with(|p| {
                 if let Some(p) = p.borrow_mut().as_mut() {
                     p.focada = true;
@@ -3298,22 +3325,15 @@ fn itens_das_extensoes() -> Vec<MenuItem> {
 fn abrir_opcoes(e: &extensoes::Extensao) {
     if let Some(o) = &e.opcoes {
         ponte::PEDIDOS.with(|p| p.borrow_mut().push(ponte::Pedido::AbrirAba { url: e.url(o), ativa: true, volta: None }));
-        glove_ui::redraw_soon();
+        motor::redesenhar();
     }
 }
 
 /// O ícone de uma extensão (PNG, JPEG, SVG...) em 16 pontos.
 fn icone_de_arquivo(caminho: Option<PathBuf>, escala: f32) -> Option<Canvas> {
-    let t = glove_ui::gtk::gdk::Texture::from_filename(caminho?).ok()?;
-    let (w, h) = (t.width(), t.height());
+    let (buf, w, h) = motor::imagem_rgba(&caminho?)?;
     if w <= 0 || h <= 0 || w > 2048 || h > 2048 {
         return None;
-    }
-    let mut buf = vec![0u8; (w * h * 4) as usize];
-    t.download(&mut buf, (w * 4) as usize);
-    // O GTK entrega BGRA pré-multiplicado (na ordem da memória): vira RGBA.
-    for px in buf.chunks_exact_mut(4) {
-        px.swap(0, 2);
     }
     icone_16(&buf, w, h, escala)
 }
@@ -3426,13 +3446,60 @@ impl App for Navegador {
         }
         // Colar: uma imagem ou arquivos copiados chegam à página como arquivos (o motor
         // sozinho não os entrega; o Telegram, o WhatsApp etc. não recebiam nada).
+        #[cfg(feature = "motor-gtk")]
         if combo == "Ctrl+V" {
             return popup.or_else(|| self.view()).is_some_and(|v| arquivos::colar(&v));
+        }
+        // No WPE, copiar, recortar e colar na página passam pela área de transferência do
+        // glove-ui (o motor não tem uma própria).
+        #[cfg(feature = "motor-wpe")]
+        if let Some(cmd) = match combo {
+            "Ctrl+C" => Some("Copy"),
+            "Ctrl+X" => Some("Cut"),
+            "Ctrl+V" => Some("Paste"),
+            _ => None,
+        } {
+            if let Some(v) = popup.or_else(|| self.view()) {
+                motor::editar(&v, cmd);
+            }
+            return true;
         }
         if da_jangada {
             self.atalho(combo, false);
         }
         da_jangada
+    }
+
+    /// WPE: a GLib (o motor) gira na batida do glove-ui: rápida enquanto a página carrega ou
+    /// desenha, devagar parada (docs/PORTE-WPE.md, 3.3).
+    #[cfg(feature = "motor-wpe")]
+    fn tick(&self) -> Option<Duration> {
+        let carregando = self.aba().is_some_and(|a| a.p.borrow().loading);
+        let ativo = carregando || self.lugar.as_ref().is_some_and(|l| l.ocupado());
+        Some(Duration::from_millis(if ativo { 8 } else { 33 }))
+    }
+
+    #[cfg(feature = "motor-wpe")]
+    fn on_tick(&mut self) {
+        motor_wpe::girar_glib();
+        if let Some(l) = &self.lugar {
+            l.despachar();
+        }
+    }
+
+    #[cfg(feature = "motor-wpe")]
+    fn tick_redraw(&mut self) -> bool {
+        motor_wpe::quadro_pedido()
+    }
+
+    /// WPE: os avisos do compositor para as páginas (quadro mostrado, buffer solto) saem
+    /// logo, sem esperar a batida.
+    #[cfg(feature = "motor-wpe")]
+    fn events_dispatched(&mut self) -> bool {
+        if let Some(l) = &self.lugar {
+            l.despachar();
+        }
+        motor_wpe::quadro_pedido()
     }
 
     fn close_window(&mut self, id: u32) -> bool {
@@ -3562,15 +3629,24 @@ impl App for Navegador {
         self.escala = ui.c.scale;
         self.escuro = ui.theme.dark;
         self.teclas_da_barra = false;
-        if self.host.is_none() {
-            self.host = ui.native_host();
+        if self.lugar.is_none() {
+            self.lugar = motor::Lugar::da_janela(ui);
         }
         self.processar();
         // O teclado foi para a página (um clique nela): o campo de endereço larga.
         if ui.native_focus() {
             self.barra_foco = false;
         }
+        #[cfg(feature = "motor-wpe")]
+        if ui.mouse_pressed() && self.area.contains(ui.pointer()) && !self.sugestao_area.is_some_and(|r| r.contains(ui.pointer())) {
+            self.barra_foco = false;
+        }
         for a in ui.menu_actions().to_vec() {
+            #[cfg(feature = "motor-wpe")]
+            if let Some(i) = a.strip_prefix("lista-") {
+                motor_wpe::escolher_na_lista(i.parse().ok());
+                continue;
+            }
             match a.as_str() {
                 "preferencias" => self.prefs = true,
                 id if id.starts_with("ctx-") => self.acao_contexto(id),
@@ -3645,7 +3721,10 @@ impl App for Navegador {
         // A página: o widget do motor, embaixo do desenho da Jangada (aqui o desenho fica
         // transparente: aparece a página, que recebe o mouse e o teclado direto).
         self.area = area;
-        ui.c.clear_rect(area.x, area.y, area.w, area.h);
+        let atual = self.view();
+        if let Some(l) = self.lugar.as_mut() {
+            l.desenhar(ui, atual.as_ref(), area);
+        }
         self.pôr_pagina(area);
         // O link sob o mouse (ou um aviso), num balãozinho no canto de baixo.
         if let Some(t) = status {
@@ -3736,8 +3815,11 @@ impl App for Navegador {
                 }
             }
         } else if self.sobre {
-            let motor_v = motor_comum::versao_texto(webkit6::functions::major_version(), webkit6::functions::minor_version(), webkit6::functions::micro_version());
-            let texto = tr!("O navegador do Glove OS. Motor: WebKitGTK {}, o do sistema (as correções de segurança chegam pelas atualizações da distribuição). Leve: a placa de vídeo desenha as páginas e nada fica rodando de fundo.", motor_v);
+            let motor_v = format!("{} {}", motor::NOME, {
+                let (a, b, c) = motor::versao();
+                motor_comum::versao_texto(a, b, c)
+            });
+            let texto = tr!("O navegador do Glove OS. Motor: {}, o do sistema (as correções de segurança chegam pelas atualizações da distribuição). Leve: a placa de vídeo desenha as páginas e nada fica rodando de fundo.", motor_v);
             if ui.alert(glove_ui::AlertKind::Note, &format!("Jangada {VERSAO}"), &texto, &[tr!("OK")]).is_some() {
                 self.sobre = false;
             }
@@ -3798,12 +3880,58 @@ impl App for Navegador {
         self.painel_extensoes(ui);
         self.janelinha(ui);
         // Os atalhos que chegaram ao kit; o menu de contexto que a página pediu.
-        self.teclas(ui);
+        let usadas = self.teclas(ui);
         self.menu_contexto(ui, area);
+        // WPE: a lista de um `<select>` (um menu do Glove embaixo do campo) e a folha de
+        // escolher arquivo para um `<input type=file>` (o motor não tem as dele).
+        #[cfg(feature = "motor-wpe")]
+        if let Some(v) = atual.as_ref() {
+            if let Some((itens, (x, y, _, h))) = motor_wpe::lista_pedida(v) {
+                let menu: Vec<MenuItem> = itens.iter().enumerate().map(|(i, (t, pode, sel, _))| MenuItem::new(&format!("lista-{i}"), t, "").enabled(*pode).checked(*sel)).collect();
+                if !ui.context_menu((area.x + x as f32, area.y + (y + h) as f32), &menu) {
+                    motor_wpe::escolher_na_lista(None);
+                }
+            }
+            if motor_wpe::arquivo_pedido(v) {
+                self.arq_folha = Some(glove_ui::FileBrowser::open(std::env::var_os("HOME").map(PathBuf::from), &[]));
+            }
+        }
+        #[cfg(feature = "motor-wpe")]
+        if let Some(fb) = &mut self.arq_folha {
+            match ui.file_sheet(fb) {
+                Some(glove_ui::Choice::Picked(p)) => {
+                    motor_wpe::arquivo_escolhido(Some(p));
+                    self.arq_folha = None;
+                }
+                Some(glove_ui::Choice::Cancelled) => {
+                    motor_wpe::arquivo_escolhido(None);
+                    self.arq_folha = None;
+                }
+                None => {}
+            }
+        }
+        // No WPE a entrada da janela vai para a página pela Jangada: a janelinha de
+        // extensão (com o mouse em cima ou o teclado nela) ou a aba; nada que caia nas
+        // sugestões da barra.
+        {
+            let (popup, popup_rect) = (ponte::POPUP.with(|p| p.borrow().as_ref().map(|p| p.view.clone())), self.popup_rect);
+            let pos = ui.pointer();
+            let na_popup = popup.as_ref().zip(popup_rect).filter(|(v, r)| r.contains(pos) || motor::tem_foco(v));
+            let sobre_sugestao = self.sugestao_area.is_some_and(|r| r.contains(pos));
+            let pagina = self.aba().map(|a| a.p.clone());
+            let teclado = !ui.has_focus();
+            if let Some(l) = self.lugar.as_mut() {
+                match na_popup {
+                    Some((v, r)) => l.entrada(ui, Some(&v), None, r, teclado, &usadas),
+                    None if !sobre_sugestao => l.entrada(ui, atual.as_ref(), pagina.as_ref(), area, teclado, &usadas),
+                    None => {}
+                }
+            }
+        }
         // A página fica com o teclado (depois de navegar, trocar de aba, fechar a busca).
         if std::mem::take(&mut self.focar_pagina) && !self.barra_foco && !ui.has_focus() {
             if let Some(v) = self.view() {
-                v.grab_focus();
+                motor::focar(&v);
             }
         }
     }
@@ -3946,8 +4074,16 @@ fn janela_de_abas(total: usize, atual: usize, w: f32, tw: f32, primeira: &mut us
 
 /// O tamanho da janela ao abrir: 1100 × 760, ou o que couber na menor tela ligada (num
 /// notebook de 1366 × 768, ou com a tela em 150%, a janela abria maior que a tela).
+#[cfg(feature = "motor-wpe")]
+fn tamanho_inicial() -> (u32, u32) {
+    // (No Wayland a janela não sabe as telas antes de abrir; o compositor a ajusta.)
+    caber(None, None)
+}
+
+#[cfg(feature = "motor-gtk")]
 fn tamanho_inicial() -> (u32, u32) {
     use glove_ui::gtk::gdk;
+    use glove_ui::gtk::prelude::*;
     let telas: Vec<(i32, i32)> = gdk::Display::default()
         .map(|d| d.monitors())
         .map(|m| (0..m.n_items()).filter_map(|i| m.item(i).and_downcast::<gdk::Monitor>()).map(|m| (m.geometry().width(), m.geometry().height())).collect())
@@ -4076,6 +4212,7 @@ fn main() -> std::process::ExitCode {
     };
     // O GTK antes do motor (as abas são widgets dele).
     glib::set_prgname(Some("glove.Browser"));
+    #[cfg(feature = "motor-gtk")]
     if glove_ui::gtk::init().is_err() {
         eprintln!("jangada: sem tela (o GTK não abriu)");
         return 1.into();
@@ -4152,6 +4289,8 @@ fn main() -> std::process::ExitCode {
         tor_magnet: String::new(),
         tor_magnet_foco: false,
         tor_folha: None,
+        #[cfg(feature = "motor-wpe")]
+        arq_folha: None,
         tor_msg: None,
         tor_remover: None,
         tor_lido: Instant::now(),
@@ -4166,7 +4305,7 @@ fn main() -> std::process::ExitCode {
         aba_seguida: (0, 0),
         aba_rolagem: 0.0,
         pergunta_js: None,
-        host: None,
+        lugar: None,
         a_vista: None,
         focar_pagina: false,
         senhas_lista: None,

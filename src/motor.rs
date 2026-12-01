@@ -1,7 +1,14 @@
-//! O motor: o WebKitGTK 6.0, o da distribuição (as correções de segurança chegam pelo
-//! gerenciador de pacotes). Cada aba é um `WebView` posto na janela do glove-ui, embaixo
-//! do desenho da Jangada (`Ui::native_host`): a página desenha direto pela placa de vídeo
-//! e recebe o mouse e o teclado sem passar pela Jangada.
+//! O motor: o WebKitGTK 6.0 (feature `motor-gtk`) ou o WPE WebKit (feature `motor-wpe`),
+//! os dois da distribuição (as correções de segurança chegam pelo gerenciador de pacotes).
+//! As duas crates vêm da mesma GIR e têm a mesma API; aqui `wk` é a do motor escolhido, e o
+//! que muda de um para o outro fica em `cfg` (o GTK) ou no `motor_wpe.rs` (a plataforma da
+//! Jangada para o WPE: a página na janela Wayland, a entrada, as listas e o escolher
+//! arquivo).
+//!
+//! No WebKitGTK, cada aba é um `WebView` posto na janela do glove-ui, embaixo do desenho
+//! da Jangada (`Ui::native_host`): a página desenha direto pela placa de vídeo e recebe o
+//! mouse e o teclado sem passar pela Jangada. No WPE, a página desenha num buffer da GPU
+//! que vai numa subsuperfície da janela, e a entrada passa pela Jangada.
 //!
 //! Os sinais do motor escrevem na `Pagina` da aba e pedem um quadro à janela
 //! (`glove_ui::redraw_soon`); a Jangada lê tudo no quadro seguinte. Os scripts da Jangada
@@ -15,17 +22,151 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use glove_ui::gtk::{self, gdk, gio, glib, prelude::*};
-use webkit6::prelude::*;
-use webkit6::{
-    CookieAcceptPolicy, CookiePersistentStorage, Download, FindOptions, HardwareAccelerationPolicy, LoadEvent, NavigationPolicyDecision, NetworkSession, PermissionRequest, PolicyDecisionType, PrintOperation, ResponsePolicyDecision, ScriptDialog, ScriptDialogType, Settings, URISchemeRequest, URISchemeResponse, UserContentFilter, UserContentInjectedFrames, UserContentManager, UserScript, UserScriptInjectionTime, UserStyleLevel, UserStyleSheet, WebContext, WebView,
+#[cfg(feature = "motor-gtk")]
+pub use glove_ui::gtk::{gio, glib};
+#[cfg(feature = "motor-gtk")]
+use glove_ui::gtk::{self, gdk, prelude::*};
+/// O motor escolhido (as duas crates têm a mesma API).
+#[cfg(feature = "motor-gtk")]
+pub use webkit6 as wk;
+#[cfg(feature = "motor-wpe")]
+pub use wpe_webkit as wk;
+#[cfg(feature = "motor-wpe")]
+pub use {gio, glib};
+
+pub use wk::WebView;
+
+/// As traits do motor (o `webkit6` tem `prelude`; o `wpe-webkit` as põe na raiz) e as da
+/// GLib.
+pub mod prelude {
+    #[cfg(feature = "motor-wpe")]
+    pub use gio::prelude::*;
+    #[cfg(feature = "motor-gtk")]
+    pub use webkit6::prelude::*;
+    #[cfg(feature = "motor-wpe")]
+    pub use wpe_webkit::{PermissionRequestExt, PolicyDecisionExt, WebViewExt};
+}
+use prelude::*;
+use wk::{
+    CookieAcceptPolicy, CookiePersistentStorage, Download, FindOptions, LoadEvent, NavigationPolicyDecision, NetworkSession, PermissionRequest, PolicyDecisionType, ResponsePolicyDecision, ScriptDialog, ScriptDialogType, Settings, URISchemeRequest, URISchemeResponse, UserContentFilter, UserContentInjectedFrames, UserContentManager, UserScript, UserScriptInjectionTime, UserStyleLevel, UserStyleSheet, WebContext,
 };
+#[cfg(feature = "motor-gtk")]
+use wk::{HardwareAccelerationPolicy, PrintOperation};
+
+#[cfg(feature = "motor-wpe")]
+use crate::motor_wpe as plataforma;
+#[cfg(feature = "motor-wpe")]
+pub use crate::motor_wpe::{editar, focar, imagem_rgba, tem_foco, Lugar};
+#[cfg(feature = "motor-gtk")]
+use wk::soup;
+#[cfg(feature = "motor-wpe")]
+use ::soup;
+
+/// O nome do motor (a janela Sobre).
+#[cfg(feature = "motor-gtk")]
+pub const NOME: &str = "WebKitGTK";
+#[cfg(feature = "motor-wpe")]
+pub const NOME: &str = "WPE WebKit";
+
+/// A página na janela do glove-ui (GTK: o `NativeHost`, embaixo do desenho da Jangada).
+#[cfg(feature = "motor-gtk")]
+pub struct Lugar(glove_ui::NativeHost);
+
+#[cfg(feature = "motor-gtk")]
+impl Lugar {
+    pub fn da_janela(ui: &glove_ui::Ui) -> Option<Lugar> {
+        ui.native_host().map(Lugar)
+    }
+
+    /// Põe a página no lugar `area`. As outras abas saem da tela (o motor para de
+    /// desenhá-las), mas ficam com o lugar marcado: a página de uma aba aberta por trás
+    /// carrega já no tamanho certo. Escondidas de vez, carregavam com tamanho zero, e alguns
+    /// sites montavam o layout errado. (Antes de entrar na janela, para não piscar.) O
+    /// tamanho das escondidas só muda quando forem escolhidas (redimensionar a janela não
+    /// refaz o layout de todas as abas).
+    pub fn pôr(&mut self, v: &WebView, area: glove_ui::Rect, _escala: f32, escolhida: bool) {
+        if v.is_child_visible() != escolhida {
+            v.set_child_visible(escolhida);
+        }
+        if v.parent().is_none() || escolhida {
+            self.0.place(v, area.x, area.y, area.w, area.h);
+        }
+    }
+
+    pub fn tirar(&mut self, v: &WebView) {
+        self.0.remove(v);
+    }
+
+    /// Uma página que ainda se mede (a janelinha de extensão): fora da janela, no tamanho
+    /// `fora`.
+    pub fn medir(&mut self, v: &WebView, fora: glove_ui::Rect, _escala: f32) {
+        self.0.place(v, fora.x, fora.y, fora.w, fora.h);
+    }
+
+    /// O lugar da página no desenho: transparente (aparece a página, que recebe o mouse e o
+    /// teclado direto).
+    pub fn desenhar(&mut self, ui: &mut glove_ui::Ui, _view: Option<&WebView>, area: glove_ui::Rect) {
+        ui.c.clear_rect(area.x, area.y, area.w, area.h);
+    }
+
+    /// No GTK a página recebe a entrada sozinha.
+    pub fn entrada(&mut self, _ui: &mut glove_ui::Ui, _view: Option<&WebView>, _p: Option<&Shared>, _area: glove_ui::Rect, _teclado: bool, _usadas: &[String]) {}
+}
+
+#[cfg(feature = "motor-gtk")]
+pub fn focar(v: &WebView) {
+    v.grab_focus();
+}
+
+#[cfg(feature = "motor-gtk")]
+pub fn tem_foco(v: &WebView) -> bool {
+    v.has_focus()
+}
+
+#[cfg(feature = "motor-gtk")]
+pub fn editar(v: &WebView, cmd: &str) {
+    v.execute_editing_command(cmd);
+}
+
+/// Um ícone (PNG, JPEG, SVG...) como RGBA pré-multiplicado: (pixels, largura, altura).
+#[cfg(feature = "motor-gtk")]
+pub fn imagem_rgba(caminho: &Path) -> Option<(Vec<u8>, i32, i32)> {
+    let t = gdk::Texture::from_filename(caminho).ok()?;
+    let (w, h) = (t.width(), t.height());
+    let mut buf = vec![0u8; (w.max(0) * h.max(0) * 4) as usize];
+    t.download(&mut buf, (w * 4) as usize);
+    // O GTK entrega BGRA pré-multiplicado (na ordem da memória): vira RGBA.
+    for px in buf.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Some((buf, w, h))
+}
+
+/// Pede um quadro à janela (algo da página mudou). No GTK, o glove-ui acorda a janela; no
+/// WPE, a batida da janela vê o pedido (`motor_wpe::quadro_pedido`).
+pub fn redesenhar() {
+    #[cfg(feature = "motor-gtk")]
+    glove_ui::redraw_soon();
+    #[cfg(feature = "motor-wpe")]
+    plataforma::pedir_quadro();
+}
 
 use crate::extensoes::{self, Extensao, CANAL_PAGINAS, ESQUEMA};
 use crate::ponte;
 
 /// O mundo isolado dos scripts da Jangada (e o nome do canal deles para cá).
 pub const MUNDO: &str = "jangada";
+
+/// Toda `WebView` nasce aqui (no WPE, na plataforma da Jangada). Uma macro: o `webkit6`
+/// não exporta o tipo do construtor.
+macro_rules! construir {
+    ($b:expr) => {{
+        let b = $b;
+        #[cfg(feature = "motor-wpe")]
+        let b = plataforma::no_construtor(b);
+        b.build()
+    }};
+}
 
 /// O que uma aba sabe da página (escrito pelos sinais do motor, lido pela janela).
 pub struct Pagina {
@@ -83,9 +224,9 @@ pub struct Pagina {
 }
 
 impl Pagina {
-    fn mudou(&mut self) {
+    pub(crate) fn mudou(&mut self) {
         self.versao = self.versao.wrapping_add(1);
-        glove_ui::redraw_soon();
+        redesenhar();
     }
 }
 
@@ -137,7 +278,7 @@ thread_local! {
     static COPIAR_IMAGEM: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Os scripts `document_start` das extensões postos em cada aba (para tirar e pôr de
     /// novo quando as extensões mudam).
-    static INICIO: RefCell<Vec<(glib::WeakRef<WebView>, Vec<webkit6::UserScript>)>> = const { RefCell::new(Vec::new()) };
+    static INICIO: RefCell<Vec<(glib::WeakRef<WebView>, Vec<wk::UserScript>)>> = const { RefCell::new(Vec::new()) };
     /// A página virou PDF para imprimir: o arquivo (a Jangada abre a folha Imprimir).
     pub static IMPRIMIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     /// Mudou algo nos downloads (a janela redesenha).
@@ -277,16 +418,21 @@ pub fn iniciar(privada: bool, dados: &Path, aj: &crate::ajustes::Ajustes) {
             sm.register_uri_scheme_as_cors_enabled(ESQUEMA);
         }
         ctx.register_uri_scheme(ESQUEMA, servir_extensao);
-        ctx.set_cache_model(webkit6::CacheModel::WebBrowser);
+        ctx.set_cache_model(wk::CacheModel::WebBrowser);
         ctx.set_spell_checking_enabled(true);
         ctx.set_spell_checking_languages(&["pt_BR", "en_US"]);
     }
     let ajustes = Settings::new();
     let gpu = std::env::var_os("JANGADA_NO_GPU").is_none() && aj.placa_de_video;
+    #[cfg(feature = "motor-gtk")]
     ajustes.set_hardware_acceleration_policy(if gpu { HardwareAccelerationPolicy::Always } else { HardwareAccelerationPolicy::Never });
+    // No WPE quem decide é a plataforma: com placa e formatos, a GPU (DMA-BUF); sem, a CPU.
+    #[cfg(feature = "motor-wpe")]
+    plataforma::iniciar(gpu);
     ajustes.set_enable_developer_extras(aj.ferramentas_dev || std::env::var_os("WEBKIT_INSPECTOR_HTTP_SERVER").is_some());
     ajustes.set_enable_smooth_scrolling(true);
     // Dois dedos para os lados no touchpad: voltar e avançar, como no Safari.
+    #[cfg(feature = "motor-gtk")]
     ajustes.set_enable_back_forward_navigation_gestures(true);
     ajustes.set_javascript_can_open_windows_automatically(false);
     ajustes.set_enable_media_stream(true);
@@ -374,7 +520,7 @@ fn conteudo(m: &Motor) -> UserContentManager {
     // o pedido pela página (navigator.globalPrivacyControl e navigator.doNotTrack), que é o
     // que o GPC define para os scripts.
     if crate::ajustes::NAO_RASTREAR.load(std::sync::atomic::Ordering::Relaxed) {
-        ucm.add_script(&webkit6::UserScript::new(NAO_RASTREAR, UserContentInjectedFrames::AllFrames, webkit6::UserScriptInjectionTime::Start, &[], &[]));
+        ucm.add_script(&wk::UserScript::new(NAO_RASTREAR, UserContentInjectedFrames::AllFrames, wk::UserScriptInjectionTime::Start, &[], &[]));
     }
     // O documento ficou pronto (antes das imagens e do resto): é a hora dos scripts da
     // Jangada (senhas, extensões). Esperar a página acabar de carregar demorava nas páginas
@@ -387,8 +533,8 @@ fn conteudo(m: &Motor) -> UserContentManager {
         texto(PRONTO),
         texto(MOUSE_PRESO)
     );
-    ucm.add_script(&webkit6::UserScript::for_world(&pronto, UserContentInjectedFrames::TopFrame, webkit6::UserScriptInjectionTime::End, MUNDO, &[], &[]));
-    ucm.add_script(&webkit6::UserScript::for_world(&COR_DE_FUNDO.replace("{MUNDO}", MUNDO), UserContentInjectedFrames::TopFrame, webkit6::UserScriptInjectionTime::End, MUNDO, &[], &[]));
+    ucm.add_script(&wk::UserScript::for_world(&pronto, UserContentInjectedFrames::TopFrame, wk::UserScriptInjectionTime::End, MUNDO, &[], &[]));
+    ucm.add_script(&wk::UserScript::for_world(&COR_DE_FUNDO.replace("{MUNDO}", MUNDO), UserContentInjectedFrames::TopFrame, wk::UserScriptInjectionTime::End, MUNDO, &[], &[]));
     ucm
 }
 
@@ -447,7 +593,7 @@ pub fn nova_aba(url: &str, relacionada: Option<&WebView>) -> Option<Shared> {
         if let Some(r) = relacionada {
             b = b.related_view(r);
         }
-        b.build()
+        construir!(b)
     })?;
     extensoes_no_inicio(&view);
     Some(preparar(view, url))
@@ -475,7 +621,7 @@ pub fn extensoes_no_inicio(view: &WebView) {
                 ponte::pedido(ponte::Origem::Conteudo { view: v.clone(), ext: e.clone() }, &valor.to_str());
             });
         }
-        let s = webkit6::UserScript::for_world(&codigo, UserContentInjectedFrames::TopFrame, webkit6::UserScriptInjectionTime::Start, &mundo, &[], &[]);
+        let s = wk::UserScript::for_world(&codigo, UserContentInjectedFrames::TopFrame, wk::UserScriptInjectionTime::Start, &mundo, &[], &[]);
         ucm.add_script(&s);
         novos.push(s);
     }
@@ -558,8 +704,13 @@ fn preparar(view: WebView, url: &str) -> Shared {
         cors_ext: None,
     }));
     ABAS.with(|a| a.borrow_mut().push(Rc::downgrade(&p)));
-    view.set_hexpand(true);
-    view.set_vexpand(true);
+    #[cfg(feature = "motor-gtk")]
+    {
+        view.set_hexpand(true);
+        view.set_vexpand(true);
+    }
+    #[cfg(feature = "motor-wpe")]
+    plataforma::nova_pagina(&view, &p);
     ligar(&p, &view);
     if !url.is_empty() {
         filtros_para(&view, url);
@@ -572,6 +723,7 @@ fn preparar(view: WebView, url: &str) -> Shared {
 /// Os sinais do motor para a aba.
 fn ligar(p: &Shared, view: &WebView) {
     // Arquivos soltos de fora chegam à página como arquivos.
+    #[cfg(feature = "motor-gtk")]
     crate::arquivos::ligar_soltar(view);
     let fraco = Rc::downgrade(p);
     // Mexe na página (se ela ainda existe e não está ocupada) e pede um quadro.
@@ -632,6 +784,7 @@ fn ligar(p: &Shared, view: &WebView) {
         });
     }
     // O ícone do site.
+    #[cfg(feature = "motor-gtk")]
     {
         let c = com_pagina.clone();
         view.connect_favicon_notify(move |v| {
@@ -652,6 +805,8 @@ fn ligar(p: &Shared, view: &WebView) {
             });
         });
     }
+    #[cfg(feature = "motor-wpe")]
+    plataforma::ligar_icone(view, com_pagina.clone());
     // O link sob o mouse. O motor avisa a cada elemento que passa sob o mouse (rolando, sem
     // parar): a Jangada só redesenha quando o link mudou e depois de o mouse parar nele um
     // instante, como o Safari (redesenhar a cada aviso tirava a fluidez da rolagem).
@@ -680,39 +835,45 @@ fn ligar(p: &Shared, view: &WebView) {
             });
         });
     }
-    // Onde o mouse está (o menu de contexto abre ali).
+    // Onde o mouse está (o menu de contexto abre ali) e o clique na página (a janelinha
+    // de extensão aberta fecha). No WPE a entrada passa pela Jangada, que anota os dois
+    // (`motor_wpe`).
+    #[cfg(feature = "motor-gtk")]
     {
-        let m = gtk::EventControllerMotion::new();
-        // Antes do motor (ele fica com os eventos dele).
-        m.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let fraco = fraco.clone();
-        let anota = move |x: f64, y: f64| {
-            if let Some(p) = fraco.upgrade() {
-                if let Ok(mut p) = p.try_borrow_mut() {
-                    p.mouse = (x as f32, y as f32);
+        // Onde o mouse está (o menu de contexto abre ali).
+        {
+            let m = gtk::EventControllerMotion::new();
+            // Antes do motor (ele fica com os eventos dele).
+            m.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let fraco = fraco.clone();
+            let anota = move |x: f64, y: f64| {
+                if let Some(p) = fraco.upgrade() {
+                    if let Ok(mut p) = p.try_borrow_mut() {
+                        p.mouse = (x as f32, y as f32);
+                    }
                 }
-            }
-        };
-        // Ao entrar também: com o mouse parado sobre uma aba que acabou de aparecer (ou
-        // vindo das barras num pulo só) não há "mexeu", e o menu abria no canto da página.
-        let anota2 = anota.clone();
-        m.connect_enter(move |_, x, y| anota2(x, y));
-        m.connect_motion(move |_, x, y| anota(x, y));
-        view.add_controller(m);
-    }
-    // Um clique na página: a janelinha de extensão aberta fecha (como clicar fora dela).
-    // Só olha: o clique segue para a página.
-    {
-        let l = gtk::EventControllerLegacy::new();
-        l.set_propagation_phase(gtk::PropagationPhase::Capture);
-        l.connect_event(|_, ev| {
-            if ev.event_type() == gdk::EventType::ButtonPress && ponte::POPUP.with(|p| p.borrow().is_some()) {
-                CLIQUE_NA_PAGINA.set(true);
-                glove_ui::redraw_soon();
-            }
-            glib::Propagation::Proceed
-        });
-        view.add_controller(l);
+            };
+            // Ao entrar também: com o mouse parado sobre uma aba que acabou de aparecer (ou
+            // vindo das barras num pulo só) não há "mexeu", e o menu abria no canto da página.
+            let anota2 = anota.clone();
+            m.connect_enter(move |_, x, y| anota2(x, y));
+            m.connect_motion(move |_, x, y| anota(x, y));
+            view.add_controller(m);
+        }
+        // Um clique na página: a janelinha de extensão aberta fecha (como clicar fora dela).
+        // Só olha: o clique segue para a página.
+        {
+            let l = gtk::EventControllerLegacy::new();
+            l.set_propagation_phase(gtk::PropagationPhase::Capture);
+            l.connect_event(|_, ev| {
+                if ev.event_type() == gdk::EventType::ButtonPress && ponte::POPUP.with(|p| p.borrow().is_some()) {
+                    CLIQUE_NA_PAGINA.set(true);
+                    redesenhar();
+                }
+                glib::Propagation::Proceed
+            });
+            view.add_controller(l);
+        }
     }
     // O menu de contexto: o da Jangada (o do motor não aparece).
     {
@@ -787,12 +948,12 @@ fn ligar(p: &Shared, view: &WebView) {
     // Janela nova pedida pela página (window.open, target=_blank): vira uma aba.
     {
         let parentes = p.borrow().parentes.clone();
-        view.connect_create(move |v, acao| {
+        criar(view, move |v, acao| {
             let url = acao.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
             let sozinha = !acao.is_user_gesture() && crate::ajustes::BLOQUEAR_JANELAS.load(std::sync::atomic::Ordering::Relaxed);
             if sozinha {
                 AVISOS.with(|a| a.borrow_mut().push(glove_config::tr!("Janela que a página abriu sozinha foi bloqueada").to_string()));
-                glove_ui::redraw_soon();
+                redesenhar();
                 return None;
             }
             // Uma página de extensão abrindo outra página dela numa aba nova.
@@ -802,15 +963,15 @@ fn ligar(p: &Shared, view: &WebView) {
             }
             let nova = com(|m| {
                 let ucm = conteudo(m);
-                WebView::builder().related_view(v).user_content_manager(&ucm).settings(&m.ajustes).build()
+                construir!(WebView::builder().related_view(v).user_content_manager(&ucm).settings(&m.ajustes))
             })?;
             extensoes_no_inicio(&nova);
             // A nova divide o processo com esta.
             parentes.set(true);
             let fundo = acao.mouse_button() == 2;
             NOVAS_ABAS.with(|n| n.borrow_mut().push((url, fundo, Some(nova.clone()))));
-            glove_ui::redraw_soon();
-            Some(nova.upcast())
+            redesenhar();
+            Some(nova)
         });
     }
     // Botão do meio ou Ctrl + clique num link: aba nova por trás. E a guarda das páginas
@@ -833,19 +994,22 @@ fn ligar(p: &Shared, view: &WebView) {
                 return false;
             }
             let Some(n) = d.downcast_ref::<NavigationPolicyDecision>() else { return false };
-            let Some(acao) = n.navigation_action() else { return false };
+            // (No WPE os métodos da ação pedem `&mut`.)
+            #[allow(unused_mut)]
+            #[allow(unused_mut)]
+        let Some(mut acao) = n.navigation_action() else { return false };
             let url = acao.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
             // Um link magnet: o torrent vai para o ajudante (a página fica onde está).
             if url.starts_with("magnet:") {
                 d.ignore();
                 crate::torrent::adicionar_magnet(&url);
                 ABRIR_TORRENTS.with(|a| a.set(true));
-                glove_ui::redraw_soon();
+                redesenhar();
                 return true;
             }
             if url.starts_with(ESQUEMA) {
                 let atual = v.uri().map(|u| u.to_string()).unwrap_or_default();
-                let historico = matches!(acao.navigation_type(), webkit6::NavigationType::BackForward | webkit6::NavigationType::Reload);
+                let historico = matches!(acao.navigation_type(), wk::NavigationType::BackForward | wk::NavigationType::Reload);
                 if !pode_ir_para_extensao(&atual, &url, historico) {
                     d.ignore();
                     return true;
@@ -858,12 +1022,12 @@ fn ligar(p: &Shared, view: &WebView) {
                     }
                 }
             }
-            let ctrl = gdk::ModifierType::from_bits_truncate(acao.modifiers()).contains(gdk::ModifierType::CONTROL_MASK);
+            let ctrl = com_ctrl(acao.modifiers());
             // O motor manda o botão do meio e o Ctrl + clique como "janela nova".
-            if (acao.mouse_button() == 2 || ctrl) && acao.navigation_type() == webkit6::NavigationType::LinkClicked && !url.is_empty() {
+            if (acao.mouse_button() == 2 || ctrl) && acao.navigation_type() == wk::NavigationType::LinkClicked && !url.is_empty() {
                 d.ignore();
                 NOVAS_ABAS.with(|n| n.borrow_mut().push((url, true, None)));
-                glove_ui::redraw_soon();
+                redesenhar();
                 return true;
             }
             false
@@ -908,7 +1072,7 @@ fn ligar(p: &Shared, view: &WebView) {
         view.connect_load_failed(move |_, _, uri, err| {
             // Parar o carregamento (ou trocar de página no meio) não é erro; nem o
             // download que o motor assumiu.
-            if err.matches(webkit6::NetworkError::Cancelled) || err.matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange) {
+            if err.matches(wk::NetworkError::Cancelled) || err.matches(wk::PolicyError::FrameLoadInterruptedByPolicyChange) {
                 return false;
             }
             let (u, m) = (uri.to_string(), err.message().to_string());
@@ -1007,7 +1171,7 @@ pub fn janelinha(e: &Extensao, caminho: &str) -> Option<WebView> {
         ucm.register_script_message_handler(CANAL_PAGINAS, None);
         ucm.add_script(&UserScript::new(&extensoes::api_das_paginas(e), UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
         ucm.add_script(&UserScript::new(ponte::MEDIR_POPUP, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
-        WebView::builder().network_session(&m.sessao).user_content_manager(&ucm).settings(&m.ajustes).build()
+        construir!(WebView::builder().network_session(&m.sessao).user_content_manager(&ucm).settings(&m.ajustes))
     })?;
     let hosts = e.hosts_do_motor();
     let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
@@ -1029,7 +1193,8 @@ pub fn janelinha(e: &Extensao, caminho: &str) -> Option<WebView> {
             return false;
         }
         let Some(n) = d.downcast_ref::<NavigationPolicyDecision>() else { return false };
-        let Some(acao) = n.navigation_action() else { return false };
+        #[allow(unused_mut)]
+        let Some(mut acao) = n.navigation_action() else { return false };
         let url = acao.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
         let atual = v.uri().map(|u| u.to_string()).unwrap_or_default();
         if url.starts_with(ESQUEMA) && !pode_ir_para_extensao(&atual, &url, false) {
@@ -1039,7 +1204,7 @@ pub fn janelinha(e: &Extensao, caminho: &str) -> Option<WebView> {
         false
     });
     // window.open e target=_blank: uma aba (a janelinha fecha, como no Chrome).
-    view.connect_create(|v, acao| {
+    criar(&view, |v, acao| {
         let url = acao.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
         if !url.is_empty() {
             let atual = v.uri().map(|u| u.to_string()).unwrap_or_default();
@@ -1052,7 +1217,8 @@ pub fn janelinha(e: &Extensao, caminho: &str) -> Option<WebView> {
         None
     });
     view.connect_close(|_| ponte::fechar_popup_pedido());
-    // Esc fecha a janelinha (como no Chrome).
+    // Esc fecha a janelinha (como no Chrome). (No WPE a tecla passa pela Jangada.)
+    #[cfg(feature = "motor-gtk")]
     {
         let k = gtk::EventControllerKey::new();
         k.connect_key_pressed(|_, tecla, _, _| {
@@ -1064,20 +1230,48 @@ pub fn janelinha(e: &Extensao, caminho: &str) -> Option<WebView> {
         });
         view.add_controller(k);
     }
+    #[cfg(feature = "motor-wpe")]
+    plataforma::nova_janelinha(&view);
     let url = e.url(caminho);
     permitir_navegacao(&url);
     view.load_uri(&url);
     Some(view)
 }
 
+/// O sinal `create` (window.open, target=_blank): `f` devolve a `WebView` nova ou `None`
+/// para recusar. (A crate do WPE só deixa devolver uma `WebView`; pelo GObject, sem a
+/// crate, `None` vira o NULL que o motor entende como recusa nos dois.)
+fn criar(view: &WebView, f: impl Fn(&WebView, &mut wk::NavigationAction) -> Option<WebView> + 'static) {
+    view.connect_local("create", false, move |args| {
+        let v = args[0].get::<WebView>().ok()?;
+        let mut acao = args[1].get::<wk::NavigationAction>().ok()?;
+        #[cfg(feature = "motor-gtk")]
+        return Some(f(&v, &mut acao).map(|n| n.upcast::<gtk::Widget>()).to_value());
+        #[cfg(feature = "motor-wpe")]
+        return Some(f(&v, &mut acao).to_value());
+    });
+}
+
+/// O Ctrl estava apertado na navegação (os modificadores do motor: os do GDK no GTK, os da
+/// WPE Platform no WPE).
+fn com_ctrl(m: u32) -> bool {
+    #[cfg(feature = "motor-gtk")]
+    return gdk::ModifierType::from_bits_truncate(m).contains(gdk::ModifierType::CONTROL_MASK);
+    #[cfg(feature = "motor-wpe")]
+    return wpe_platform::Modifiers::from_bits_truncate(m).contains(wpe_platform::Modifiers::KEYBOARD_CONTROL);
+}
+
 /// Uma mensagem de um script da Jangada na página (senhas, extensões).
 fn mensagem(view: &WebView, m: &str) {
     // A cor de fundo da página (ver COR_DE_FUNDO).
     if let Some(cor) = m.strip_prefix("jangada-fundo:") {
+        #[cfg(feature = "motor-gtk")]
         if let Ok(mut c) = gdk::RGBA::parse(cor) {
             c.set_alpha(1.0);
             view.set_background_color(&c);
         }
+        #[cfg(feature = "motor-wpe")]
+        plataforma::cor_de_fundo(view, cor);
         return;
     }
     let url = view.uri().map(|u| u.to_string()).unwrap_or_default();
@@ -1091,7 +1285,7 @@ fn mensagem(view: &WebView, m: &str) {
     }
     if m == MOUSE_PRESO {
         AVISOS.with(|a| a.borrow_mut().push(glove_config::tr!("A página prendeu o mouse: Esc solta.").to_string()));
-        glove_ui::redraw_soon();
+        redesenhar();
         return;
     }
     if let Some(pedido) = crate::senhas::ler(m) {
@@ -1116,7 +1310,7 @@ fn mensagem(view: &WebView, m: &str) {
                     let (o, u2, s2) = (origem.clone(), u.clone(), s.clone());
                     if let Ok(true) = gio::spawn_blocking(move || crate::senhas::e_nova(&o, &u2, &s2)).await {
                         crate::senhas::oferecer(&origem, &u, &s);
-                        glove_ui::redraw_soon();
+                        redesenhar();
                     }
                 });
             }
@@ -1158,27 +1352,28 @@ fn scripts_das_extensoes(view: &WebView, url: &str) {
 fn pedido_de_permissao(view: &WebView, req: &PermissionRequest) -> bool {
     let origem = crate::importar::origem(&view.uri().map(|u| u.to_string()).unwrap_or_default());
     let mut nomes: Vec<&'static str> = Vec::new();
-    if let Some(m) = req.downcast_ref::<webkit6::UserMediaPermissionRequest>() {
-        if webkit6::functions::user_media_permission_is_for_audio_device(m) {
+    if let Some(m) = req.downcast_ref::<wk::UserMediaPermissionRequest>() {
+        let (audio, video, tela) = midia(m);
+        if audio {
             nomes.push("microphone");
         }
-        if webkit6::functions::user_media_permission_is_for_video_device(m) {
+        if video {
             nomes.push("camera");
         }
         // Captura de tela: a Jangada não concede.
-        if webkit6::functions::user_media_permission_is_for_display_device(m) {
+        if tela {
             req.deny();
             return true;
         }
-    } else if req.is::<webkit6::GeolocationPermissionRequest>() {
+    } else if req.is::<wk::GeolocationPermissionRequest>() {
         nomes.push("location");
-    } else if req.is::<webkit6::NotificationPermissionRequest>() {
+    } else if req.is::<wk::NotificationPermissionRequest>() {
         nomes.push("notifications");
     } else if req.type_().name() == "WebKitClipboardPermissionRequest" {
         // Ler o que foi copiado (o botão "colar" de um site): a pessoa decide. (Pelo nome
         // do tipo: ele só existe no WebKitGTK 2.42 em diante, e a Jangada roda nos de antes.)
         nomes.push("clipboard");
-    } else if req.is::<webkit6::PointerLockPermissionRequest>() {
+    } else if req.is::<wk::PointerLockPermissionRequest>() {
         // Prender o mouse (jogos, visualizadores 3D): pode, e o Esc solta. (O aviso sai
         // quando o mouse fica preso de verdade: veja `mensagem`.)
         req.allow();
@@ -1198,9 +1393,26 @@ fn pedido_de_permissao(view: &WebView, req: &PermissionRequest) -> bool {
         req.deny();
     } else {
         PERMISSOES.with(|p| p.borrow_mut().push((origem, nomes, Permissao(req.clone()))));
-        glove_ui::redraw_soon();
+        redesenhar();
     }
     true
+}
+
+/// O que um pedido de câmera/microfone pede: (áudio, vídeo, a tela).
+fn midia(m: &wk::UserMediaPermissionRequest) -> (bool, bool, bool) {
+    #[cfg(feature = "motor-gtk")]
+    return (wk::functions::user_media_permission_is_for_audio_device(m), wk::functions::user_media_permission_is_for_video_device(m), wk::functions::user_media_permission_is_for_display_device(m));
+    #[cfg(feature = "motor-wpe")]
+    return plataforma::midia(m);
+}
+
+/// A versão do motor: (maior, menor, micro).
+pub fn versao() -> (u32, u32, u32) {
+    #[cfg(feature = "motor-gtk")]
+    return (wk::functions::major_version(), wk::functions::minor_version(), wk::functions::micro_version());
+    #[cfg(feature = "motor-wpe")]
+    // SAFETY: só leem constantes da biblioteca.
+    return unsafe { (wk::ffi::webkit_get_major_version(), wk::ffi::webkit_get_minor_version(), wk::ffi::webkit_get_micro_version()) };
 }
 
 /// O nome de uma permissão numa frase: com o artigo ("a câmera", "o microfone").
@@ -1252,25 +1464,37 @@ fn copiar_download(d: &Download) {
     });
     let dest = tmp.clone();
     d.connect_finished(move |d| {
-        let mime = d.response().and_then(|r| r.mime_type()).map(|m| m.to_string()).unwrap_or_default();
-        // Qualquer formato que o GTK abre (JPEG, WebP, GIF…) vira PNG, que todo app cola.
-        let png = gdk::Texture::from_filename(&dest).ok().map(|t| t.save_to_png_bytes().to_vec());
-        let ok = match png {
-            Some(b) => por_na_area(&b, "image/png"),
-            None => std::fs::read(&dest).ok().is_some_and(|b| mime.starts_with("image/") && por_na_area(&b, &mime)),
+        #[cfg(feature = "motor-gtk")]
+        let ok = {
+            let mime = d.response().and_then(|r| r.mime_type()).map(|m| m.to_string()).unwrap_or_default();
+            // Qualquer formato que o GTK abre (JPEG, WebP, GIF…) vira PNG, que todo app cola.
+            let png = gdk::Texture::from_filename(&dest).ok().map(|t| t.save_to_png_bytes().to_vec());
+            let ok = match png {
+                Some(b) => por_na_area(&b, "image/png"),
+                None => std::fs::read(&dest).ok().is_some_and(|b| mime.starts_with("image/") && por_na_area(&b, &mime)),
+            };
+            let _ = std::fs::remove_file(&dest);
+            ok
         };
-        let _ = std::fs::remove_file(&dest);
+        // No WPE, a área de transferência do glove-ui oferece o arquivo e a imagem em PNG
+        // (o arquivo fica: quem colar ainda vai lê-lo).
+        #[cfg(feature = "motor-wpe")]
+        let ok = {
+            let _ = d;
+            plataforma::copiar_arquivo_de_imagem(&dest)
+        };
         AVISOS.with(|a| a.borrow_mut().push(if ok { glove_config::tr!("Imagem copiada").to_string() } else { glove_config::tr!("Não foi possível copiar a imagem").to_string() }));
-        glove_ui::redraw_soon();
+        redesenhar();
     });
     d.connect_failed(move |_, _| {
         let _ = std::fs::remove_file(&tmp);
         AVISOS.with(|a| a.borrow_mut().push(glove_config::tr!("Não foi possível copiar a imagem").to_string()));
-        glove_ui::redraw_soon();
+        redesenhar();
     });
 }
 
 /// Põe os bytes na área de transferência, com o tipo dado.
+#[cfg(feature = "motor-gtk")]
 fn por_na_area(dados: &[u8], tipo: &str) -> bool {
     use std::io::Write;
     let Ok(mut c) = std::process::Command::new("wl-copy").args(["--type", tipo]).stdin(std::process::Stdio::piped()).spawn() else { return false };
@@ -1377,7 +1601,7 @@ fn atualizar(id: u32, f: impl FnOnce(&mut Baixado)) {
         }
     });
     DOWNLOADS_MUDOU.with(|m| m.set(true));
-    glove_ui::redraw_soon();
+    redesenhar();
 }
 
 /// Cancela um download em andamento.
@@ -1515,6 +1739,7 @@ fn livre(path: &Path) -> PathBuf {
 // PDF e impressão
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "motor-gtk")]
 /// A impressora "Imprimir para Arquivo" do GTK (o nome dela vem traduzido).
 fn para_arquivo(view: &WebView, destino: &Path, imprimir: bool) {
     let op = PrintOperation::new(view);
@@ -1537,13 +1762,18 @@ fn para_arquivo(view: &WebView, destino: &Path, imprimir: bool) {
             let nome = caminho.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             AVISOS.with(|a| a.borrow_mut().push(glove_config::tr!("PDF salvo em Downloads: {}", nome)));
         }
-        glove_ui::redraw_soon();
+        redesenhar();
     });
     op.connect_failed(move |_, _| {
         AVISOS.with(|a| a.borrow_mut().push(if imprimir { glove_config::tr!("Não foi possível preparar a impressão.").to_string() } else { glove_config::tr!("Não foi possível salvar o PDF.").to_string() }));
-        glove_ui::redraw_soon();
+        redesenhar();
     });
     op.print();
+}
+
+#[cfg(feature = "motor-wpe")]
+fn para_arquivo(view: &WebView, destino: &Path, imprimir: bool) {
+    plataforma::para_pdf(view, destino, imprimir);
 }
 
 /// Salva a página como PDF na pasta Downloads.
@@ -1575,13 +1805,13 @@ pub fn gravar_cookies(v: &[crate::importar::Biscoito]) -> usize {
         let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         let expira = if b.expira > 0 { b.expira / 1_000_000 - 11_644_473_600 } else { 0 };
         let idade = if b.expira > 0 { (expira - agora).max(0) as i32 } else { -1 };
-        let mut c = webkit6::soup::Cookie::new(&b.nome, &b.valor, &b.host, if b.caminho.is_empty() { "/" } else { &b.caminho }, idade);
+        let mut c = soup::Cookie::new(&b.nome, &b.valor, &b.host, if b.caminho.is_empty() { "/" } else { &b.caminho }, idade);
         c.set_secure(b.seguro);
         c.set_http_only(b.http_only);
         c.set_same_site_policy(match b.same_site {
-            0 => webkit6::soup::SameSitePolicy::None,
-            2 => webkit6::soup::SameSitePolicy::Strict,
-            _ => webkit6::soup::SameSitePolicy::Lax,
+            0 => soup::SameSitePolicy::None,
+            2 => soup::SameSitePolicy::Strict,
+            _ => soup::SameSitePolicy::Lax,
         });
         cm.add_cookie(&c, None::<&gio::Cancellable>, |_| {});
         n += 1;
@@ -1596,14 +1826,17 @@ pub fn conferir_google() {
     cm.cookies("https://accounts.google.com/", None::<&gio::Cancellable>, |r| {
         let tem = r.is_ok_and(|mut v| v.iter_mut().any(|c| matches!(c.name().as_deref(), Some("SID" | "__Secure-1PSID" | "SAPISID" | "__Secure-3PSID"))));
         GOOGLE.with(|g| g.set(tem));
-        glove_ui::redraw_soon();
+        redesenhar();
     });
 }
 
 /// Apaga os cookies e os dados dos sites (Preferências ▸ Privacidade).
 pub fn apagar_dados() {
     let Some(dm) = com(|m| m.sessao.website_data_manager()).flatten() else { return };
-    dm.clear(webkit6::WebsiteDataTypes::ALL, glib::TimeSpan::from_seconds(0), None::<&gio::Cancellable>, |_| {});
+    #[cfg(feature = "motor-gtk")]
+    dm.clear(wk::WebsiteDataTypes::ALL, glib::TimeSpan::from_seconds(0), None::<&gio::Cancellable>, |_| {});
+    #[cfg(feature = "motor-wpe")]
+    plataforma::apagar_dados(&dm);
 }
 
 /// Fecha a página de uma aba que já saiu da janela. O processo de página de uma aba
@@ -1628,9 +1861,12 @@ pub fn ferramentas_dev(ligadas: bool) {
 
 /// As Ferramentas do Desenvolvedor da aba (o inspetor do WebKit, numa janela ao lado).
 pub fn inspecionar(view: &WebView) {
+    #[cfg(feature = "motor-gtk")]
     if let Some(i) = view.inspector() {
         i.show();
     }
+    #[cfg(feature = "motor-wpe")]
+    plataforma::inspecionar(view);
 }
 
 /// Buscar na página (texto vazio: para de buscar).

@@ -54,8 +54,9 @@ impl Entrada {
     }
 
     /// Manda para a página `view` (na área `area` da janela, em pontos) o que aconteceu
-    /// neste quadro. `teclado`: o teclado está na página (e não num campo do glove-ui).
-    pub fn encaminhar(&mut self, ui: &Ui, view: &View, area: Rect, teclado: bool) {
+    /// neste quadro. `teclado`: o teclado está na página (e não num campo do glove-ui);
+    /// `usadas`: as teclas que a Jangada já usou (os atalhos dela não chegam à página).
+    pub fn encaminhar(&mut self, ui: &Ui, view: &View, area: Rect, teclado: bool, usadas: &[String]) {
         let t = self.agora();
         let (mx, my) = ui.pointer();
         let dentro = ui.pointer_inside() && area.contains((mx, my));
@@ -108,6 +109,9 @@ impl Entrada {
 
         if teclado {
             for k in ui.keys() {
+                if usadas.contains(&k.combo) {
+                    continue;
+                }
                 if let Some((sym, mods)) = tecla(&k.key, &k.combo) {
                     self.tecla(view, t, sym, mods);
                 }

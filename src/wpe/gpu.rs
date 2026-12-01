@@ -1,15 +1,19 @@
 //! O caminho da GPU: os buffers DMA-BUF que o WPE desenha vão direto para o compositor,
 //! numa subsuperfície da janela do glove-ui por cima da área da página, sem cópia na CPU.
 //!
-//! - [`Gpu::conectar`]: na conexão Wayland do glove-ui ([`glove_ui::WaylandWindow`]), com
-//!   uma fila de eventos própria, liga `wl_compositor`, `wl_subcompositor`, `wp_viewporter`
-//!   e `zwp_linux_dmabuf_v1` (v4+) e lê o feedback padrão: a placa principal do
-//!   compositor (vira o `WPEDRMDevice` da `GloveDisplay`) e os formatos/modificadores que
-//!   ele aceita (viram os `WPEBufferFormats`). Sem algum deles: `Err`, e a Jangada fica no
-//!   caminho SHM/CPU.
+//! - [`negociar`]: numa conexão Wayland própria e curta (antes de existir a janela: as abas
+//!   da última vez nascem antes dela), lê o feedback padrão do `zwp_linux_dmabuf_v1` (v4+):
+//!   a placa principal do compositor (vira o `WPEDRMDevice` da `GloveDisplay`) e os
+//!   formatos/modificadores que ele aceita (viram os `WPEBufferFormats`). Sem algum deles
+//!   (ou sem `wl_subcompositor`/`wp_viewporter`): `Err`, e a Jangada fica no caminho SHM/CPU.
+//! - [`Gpu::conectar`]: na conexão do glove-ui ([`glove_ui::WaylandWindow`]), com uma fila
+//!   de eventos própria, liga `wl_compositor`, `wl_subcompositor`, `wp_viewporter` e
+//!   `zwp_linux_dmabuf_v1` para apresentar.
 //! - [`Gpu::nova_pagina`]: a subsuperfície da página (dessincronizada, sem entrada: o
 //!   mouse e o teclado continuam indo para a janela) com um `wp_viewport` (o buffer em
-//!   pixels, a área em pontos).
+//!   pixels, a área em pontos). Embaixo da janela (o navegador: a página aparece pelo
+//!   buraco transparente que a janela deixa, e o que a Jangada desenha por cima dela, como
+//!   as sugestões e os balões, fica por cima) ou em cima.
 //! - [`Gpu::apresentar`]: cada `WPEBufferDMABuf` vira um `wl_buffer` uma vez só
 //!   (`zwp_linux_buffer_params_v1.create`, assíncrono: um formato recusado não derruba a
 //!   conexão) e é reaproveitado enquanto o motor o usar. O quadro vai com o dano que o
@@ -155,7 +159,6 @@ struct Ligacao {
     subcompositor: WlSubcompositor,
     viewporter: WpViewporter,
     dmabuf: ZwpLinuxDmabufV1,
-    retorno: Retorno,
     paginas: HashMap<u32, Pagina>,
     proxima: u32,
     depois: Vec<Acao>,
@@ -173,43 +176,82 @@ pub struct Gpu {
     ultimo_quadro: Cell<Option<Instant>>,
     /// Quadros desde o último aviso do ritmo no log (e quando ele foi).
     contagem: Cell<(u32, Option<Instant>)>,
+}
+
+/// O que o compositor oferece para a GPU.
+pub struct Negociado {
     /// A placa do compositor: (nó primário, nó render).
     pub placa: (String, Option<String>),
     /// Os formatos oferecidos ao motor (fourcc, modificador).
     pub formatos: Vec<(u32, u64)>,
 }
 
+impl Negociado {
+    /// Os formatos para o log ("AR24:LINEAR AR24:INTEL_X_TILED …").
+    pub fn formatos_texto(&self) -> String {
+        self.formatos.iter().map(|&(f, m)| format!("{}:{}", nome_formato(f), nome_modificador(m))).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// A consulta do feedback (numa conexão só para ela).
+struct Consulta {
+    retorno: Retorno,
+}
+
+/// Pergunta ao compositor (numa conexão própria, fechada em seguida) a placa e os formatos
+/// da GPU. `Err`: o motivo para ficar na CPU.
+pub fn negociar() -> Result<Negociado, String> {
+    let conn = Connection::connect_to_env().map_err(|e| format!("sem Wayland: {e}"))?;
+    let (globais, mut fila) = registry_queue_init::<Consulta>(&conn).map_err(|e| format!("registro Wayland: {e}"))?;
+    let qh = fila.handle();
+    let tem = |nome: &str, v: u32| globais.contents().with_list(|l| l.iter().any(|g| g.interface == nome && g.version >= v));
+    if !tem("wl_subcompositor", 1) {
+        return Err("o compositor não tem wl_subcompositor".into());
+    }
+    if !tem("wp_viewporter", 1) {
+        return Err("o compositor não tem wp_viewporter".into());
+    }
+    if !tem("wl_compositor", 4) {
+        return Err("o compositor não tem wl_compositor v4+".into());
+    }
+    let dmabuf: ZwpLinuxDmabufV1 = globais.bind(&qh, 4..=5, ()).map_err(|_| "o compositor não tem zwp_linux_dmabuf_v1 v4+ (feedback)".to_string())?;
+    let mut c = Consulta { retorno: Retorno::default() };
+    let feedback = dmabuf.get_default_feedback(&qh, ());
+    for _ in 0..4 {
+        if c.retorno.pronto {
+            break;
+        }
+        fila.roundtrip(&mut c).map_err(|e| format!("feedback do DMA-BUF: {e}"))?;
+    }
+    feedback.destroy();
+    dmabuf.destroy();
+    let _ = conn.flush();
+    if !c.retorno.pronto {
+        return Err("o compositor não mandou o feedback do DMA-BUF".into());
+    }
+    let dev = c.retorno.principal.ok_or("o feedback do DMA-BUF não diz a placa")?;
+    let placa = nos_da_placa(dev).ok_or_else(|| format!("a placa {dev:#x} do compositor não está em /sys/dev/char"))?;
+    let formatos = escolher_formatos(&c.retorno.formatos);
+    if formatos.is_empty() {
+        let todos: Vec<String> = c.retorno.formatos.iter().map(|f| nome_formato(f.0)).collect();
+        return Err(format!("nenhum formato de 8 bits entre os do compositor ({})", todos.join(" ")));
+    }
+    Ok(Negociado { placa, formatos })
+}
+
 /// A chave de um buffer do motor (guardada no próprio objeto).
 const CHAVE: &str = "jangada-gpu-buffer";
 
 impl Gpu {
-    /// Liga o caminho da GPU na conexão do glove-ui. `Err`: o motivo para ficar na CPU.
+    /// Liga a apresentação pela GPU na conexão do glove-ui (depois de [`negociar`]).
     pub fn conectar(conn: &Connection) -> Result<Rc<Gpu>, String> {
-        let (globais, mut fila) = registry_queue_init::<Ligacao>(conn).map_err(|e| format!("registro Wayland: {e}"))?;
+        let (globais, fila) = registry_queue_init::<Ligacao>(conn).map_err(|e| format!("registro Wayland: {e}"))?;
         let qh = fila.handle();
         let compositor: WlCompositor = globais.bind(&qh, 4..=6, ()).map_err(|_| "o compositor não tem wl_compositor v4+".to_string())?;
         let subcompositor: WlSubcompositor = globais.bind(&qh, 1..=1, ()).map_err(|_| "o compositor não tem wl_subcompositor".to_string())?;
         let viewporter: WpViewporter = globais.bind(&qh, 1..=1, ()).map_err(|_| "o compositor não tem wp_viewporter".to_string())?;
-        let dmabuf: ZwpLinuxDmabufV1 = globais.bind(&qh, 4..=5, ()).map_err(|_| "o compositor não tem zwp_linux_dmabuf_v1 v4+ (feedback)".to_string())?;
-        let mut lig = Ligacao { qh: qh.clone(), compositor, subcompositor, viewporter, dmabuf, retorno: Retorno::default(), paginas: HashMap::new(), proxima: 1, depois: Vec::new(), falhou: false };
-        let feedback = lig.dmabuf.get_default_feedback(&qh, ());
-        for _ in 0..4 {
-            if lig.retorno.pronto {
-                break;
-            }
-            fila.roundtrip(&mut lig).map_err(|e| format!("feedback do DMA-BUF: {e}"))?;
-        }
-        feedback.destroy();
-        if !lig.retorno.pronto {
-            return Err("o compositor não mandou o feedback do DMA-BUF".into());
-        }
-        let dev = lig.retorno.principal.ok_or("o feedback do DMA-BUF não diz a placa")?;
-        let placa = nos_da_placa(dev).ok_or_else(|| format!("a placa {dev:#x} do compositor não está em /sys/dev/char"))?;
-        let formatos = escolher_formatos(&lig.retorno.formatos);
-        if formatos.is_empty() {
-            let todos: Vec<String> = lig.retorno.formatos.iter().map(|f| nome_formato(f.0)).collect();
-            return Err(format!("nenhum formato de 8 bits entre os do compositor ({})", todos.join(" ")));
-        }
+        let dmabuf: ZwpLinuxDmabufV1 = globais.bind(&qh, 3..=5, ()).map_err(|_| "o compositor não tem zwp_linux_dmabuf_v1".to_string())?;
+        let lig = Ligacao { qh: qh.clone(), compositor, subcompositor, viewporter, dmabuf, paginas: HashMap::new(), proxima: 1, depois: Vec::new(), falhou: false };
         Ok(Rc::new(Gpu {
             conn: conn.clone(),
             fila: RefCell::new(fila),
@@ -218,23 +260,20 @@ impl Gpu {
             proximo_buffer: Cell::new(1),
             ultimo_quadro: Cell::new(None),
             contagem: Cell::new((0, None)),
-            placa,
-            formatos,
         }))
-    }
-
-    /// Os formatos para o log ("AR24:LINEAR AR24:INTEL_X_TILED …").
-    pub fn formatos_texto(&self) -> String {
-        self.formatos.iter().map(|&(f, m)| format!("{}:{}", nome_formato(f), nome_modificador(m))).collect::<Vec<_>>().join(" ")
     }
 
     /// Uma subsuperfície para a página `view`, filha de `pai` (a janela). Devolve o número
     /// dela.
-    pub fn nova_pagina(&self, pai: &WlSurface, view: &View) -> u32 {
+    pub fn nova_pagina(&self, pai: &WlSurface, view: &View, embaixo: bool) -> u32 {
         let mut e = self.estado.borrow_mut();
         let qh = e.qh.clone();
         let superficie = e.compositor.create_surface(&qh, ());
         let sub = e.subcompositor.get_subsurface(&superficie, pai, &qh, ());
+        if embaixo {
+            // Vale no próximo commit da janela.
+            sub.place_below(pai);
+        }
         // Dessincronizada: os quadros da página vão para a tela sem esperar a janela.
         sub.set_desync();
         let viewport = e.viewporter.get_viewport(&superficie, &qh, ());
@@ -272,6 +311,22 @@ impl Gpu {
         opaca.destroy();
         p.superficie.commit();
         p.area = (x, y, w, h);
+        drop(e);
+        let _ = self.conn.flush();
+    }
+
+    /// A página acabou (a aba fechou): a subsuperfície e os buffers dela saem.
+    pub fn remover(&self, id: u32) {
+        let mut e = self.estado.borrow_mut();
+        let Some(p) = e.paginas.remove(&id) else { return };
+        for r in p.buffers.into_values() {
+            if let Some(wl) = r.wl {
+                wl.destroy();
+            }
+        }
+        p.viewport.destroy();
+        p.sub.destroy();
+        p.superficie.destroy();
         drop(e);
         let _ = self.conn.flush();
     }
@@ -333,7 +388,7 @@ impl Gpu {
                 if depurar() {
                     let planos: Vec<String> = (0..buffer.n_planes()).map(|i| format!("{}+{}/{}", i, buffer.offset(i), buffer.stride(i))).collect();
                     eprintln!(
-                        "jangada-wpe: buffer DMA-BUF novo {}x{} {} {} planos [{}]",
+                        "jangada: buffer DMA-BUF novo {}x{} {} {} planos [{}]",
                         b.width(),
                         b.height(),
                         nome_formato(buffer.format()),
@@ -365,7 +420,7 @@ impl Gpu {
             let desde = desde.unwrap_or(agora);
             let passou = agora.duration_since(desde);
             if passou >= Duration::from_secs(2) {
-                eprintln!("jangada-wpe: GPU {:.0} quadros/s", (n + 1) as f64 / passou.as_secs_f64());
+                eprintln!("jangada: GPU {:.0} quadros/s", (n + 1) as f64 / passou.as_secs_f64());
                 self.contagem.set((0, Some(agora)));
             } else {
                 self.contagem.set((n + 1, Some(desde)));
@@ -383,7 +438,7 @@ impl Gpu {
         {
             let (Ok(mut fila), Ok(mut e)) = (self.fila.try_borrow_mut(), self.estado.try_borrow_mut()) else { return };
             if let Err(erro) = fila.dispatch_pending(&mut e) {
-                eprintln!("jangada-wpe: fila Wayland da página: {erro}");
+                eprintln!("jangada: fila Wayland da página: {erro}");
             }
         }
         let _ = self.conn.flush();
@@ -458,7 +513,7 @@ fn mostrar(p: &mut Pagina, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, buffer: Buf
     p.superficie.commit();
     let px = (buffer.width(), buffer.height());
     if px != p.px && depurar() {
-        eprintln!("jangada-wpe: GPU mostrando {}x{} px na área {}x{} pt", px.0, px.1, p.area.2, p.area.3);
+        eprintln!("jangada: GPU mostrando {}x{} px na área {}x{} pt", px.0, px.1, p.area.2, p.area.3);
     }
     p.px = px;
     // Só o último quadro é avisado como mostrado (como na plataforma Wayland do WPE).
@@ -480,7 +535,15 @@ macro_rules! sem_eventos {
 }
 sem_eventos!(WlCompositor, WlSubcompositor, WlSubsurface, WlSurface, WlRegion, WpViewporter, WpViewport, ZwpLinuxDmabufV1);
 
-impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Ligacao {
+impl Dispatch<WlRegistry, GlobalListContents> for Consulta {
+    fn event(_: &mut Self, _: &WlRegistry, _: <WlRegistry as Proxy>::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<ZwpLinuxDmabufV1, ()> for Consulta {
+    fn event(_: &mut Self, _: &ZwpLinuxDmabufV1, _: <ZwpLinuxDmabufV1 as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Consulta {
     fn event(st: &mut Self, _: &ZwpLinuxDmabufFeedbackV1, ev: zwp_linux_dmabuf_feedback_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         use zwp_linux_dmabuf_feedback_v1::Event;
         let r = &mut st.retorno;
@@ -533,7 +596,7 @@ impl Dispatch<ZwpLinuxBufferParamsV1, (u32, u64)> for Ligacao {
                 }
             }
             Event::Failed => {
-                eprintln!("jangada-wpe: o compositor recusou um buffer DMA-BUF da página (formato/modificador?); rode com JANGADA_WPE_SHM=1 para usar a CPU");
+                eprintln!("jangada: o compositor recusou um buffer DMA-BUF da página (formato/modificador?); rode com JANGADA_WPE_SHM=1 para usar a CPU");
                 st.falhou = true;
                 if let Some(r) = p.buffers.get_mut(&chave) {
                     r.falhou = true;

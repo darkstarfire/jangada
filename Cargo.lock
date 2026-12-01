@@ -2164,6 +2164,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "sha1",
+ "soup3",
  "tokio",
  "wayland-protocols",
  "webkit6",
