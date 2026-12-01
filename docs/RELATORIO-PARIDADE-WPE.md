@@ -3,7 +3,8 @@
 Relatório da branch `jangada-WPEWebKit` (antes `port/wpe-webkit-glove-ui-fork`), atualizado em 1º de dezembro de 2026
 depois das fases 0 a 6 e dos testes com a tela (7.1 a 7.6). Complementa o
 `docs/PORTE-WPE.md`. A auditoria original (antes das fases) está no histórico do Git, no
-commit `0dc52f1`.
+commit `0dc52f1`. Para compilar e rodar o porte (o WPE WebKit, as dependências, os
+comandos, as variáveis de ambiente e as armadilhas): `docs/COMPILAR-WPE.md`.
 
 O resumo:
 - **Pronto:** o navegador inteiro compila e abre no WPE (`--no-default-features
@@ -572,6 +573,23 @@ Testes:
 
 Não conferido no Glove de verdade: a tela estava travada.
 
+### 7.10 O guia de compilação (`docs/COMPILAR-WPE.md`)
+O que estava espalhado pelos scripts, pelo código e por este relatório virou um guia só:
+- **O WPE WebKit:** o que é obrigatório para a Jangada (WPE Platform, GBM e libdrm) e o
+  que não faz falta (a `libwpe`, o `wpebackend-fdo` e as plataformas prontas).
+- **As duas receitas:** a do CI (`ci/motor-slackware.sh`) e a do pacote desta máquina
+  (`wpewebkit.SlackBuild`, com o `-DBWRAP_EXECUTABLE`, o mold e o `-g0`).
+- **As dependências:** as de compilação e as bibliotecas que o `libWPEWebKit-2.0` pede
+  (pelo `readelf`), mais os plugins do GStreamer.
+- **A Jangada com o motor WPE:** Rust, submódulo, features, `pkg-config`, os comandos e
+  onde fica cada binário, e o empacotamento com `JANGADA_MOTOR_TIPO`/`JANGADA_MOTOR`.
+- **As opções da linha de comando** e todas as variáveis de ambiente lidas pela Jangada,
+  pelo glove-ui e pelos scripts, conferidas no código.
+- **Um checklist** do ambiente e as armadilhas já encontradas.
+
+Junto, o `PORTE-WPE.md` deixou de mandar compilar o `--bin jangada-wpe`, o binário de
+teste das primeiras fases, que saiu.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa, o que ainda não foi conferido com a mão: teclas e
    acentos, colar, `<select>`, enviar arquivo, tela cheia, e o que a 7.1 corrigiu sem tela
@@ -634,7 +652,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `816fa6c` | Este relatório atualizado com os testes com a tela |
 | `4a95113` | Os cliques dentro da janelinha das extensões (7.7) |
 | `7e278c6` | O ritmo dos quadros pelo compositor (`WPEScreenSyncObserver`) e o submódulo com `Ui::screen()` (7.8) |
-| (o seguinte) | A página transparente ao trocar de aba (7.9) |
+| `726af1d` | A página transparente ao trocar de aba (7.9) |
+| (o seguinte) | O guia de compilação e execução do porte (`docs/COMPILAR-WPE.md`, 7.10) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 

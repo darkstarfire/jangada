@@ -270,6 +270,10 @@ cargo build --release         # target/release/jangada
 ./empacotar-arch.sh           # pacotes/jangada-VERSÃO-1-x86_64.pkg.tar.zst
 ./empacotar-slackware.sh      # pacotes/jangada-VERSÃO-x86_64-1_glove.tgz
 ```
+Com o motor WPE (o porte, ainda em andamento): `cargo build --release --no-default-features
+--features motor-wpe --target-dir target/wpe`; o que ele precisa e as variáveis de ambiente estão
+em [`docs/COMPILAR-WPE.md`](docs/COMPILAR-WPE.md).
+
 A árvore dos arquivos vem sempre de `preparar.sh`, a mesma para todos os formatos. O `ci/` tem os
 scripts que compilam e conferem cada distribuição em contêiner (é o que a CI roda).
 

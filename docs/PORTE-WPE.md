@@ -5,6 +5,9 @@ WebKitGTK 6.0; o WPE entra atrás da feature `motor-wpe` (o mesmo binário `jang
 compilado com `--no-default-features --features motor-wpe`), até poder substituir o
 WebKitGTK.
 
+**Para compilar e rodar** (o WPE WebKit e as opções dele, as dependências, os comandos,
+as variáveis de ambiente e as armadilhas): [`COMPILAR-WPE.md`](COMPILAR-WPE.md).
+
 Por que o WPE: a Jangada roda só em Wayland, e o WebKitGTK traz junto o GTK 4 inteiro (a
 janela do glove-ui vira uma janela do GTK, a página é um widget do GTK, a entrada passa
 pelos controladores do GTK). O WPE WebKit 2.40+ tem a **WPE Platform API**: o próprio app
@@ -172,7 +175,8 @@ pré-multiplicado), `Canvas::blit_pixmap(&Pixmap, x, y)` copia pixels prontos.
 - `debian/control`, `empacotar-arch.sh`, `empacotar-rpm.sh`, `empacotar-slackware.sh`:
   dependem de `libwebkitgtk-6.0-4`/`webkitgtk-6.0`/`webkitgtk6.0` e `gtk4`.
 
-Para o WPE: o mesmo `motor-slackware.sh` serve com `-DPORT=WPE -DENABLE_WPE_PLATFORM=ON
+Para o WPE (a receita inteira, com as opções do CI e as do pacote desta máquina, em
+[`COMPILAR-WPE.md`](COMPILAR-WPE.md), 1.2): o mesmo `motor-slackware.sh` serve com `-DPORT=WPE -DENABLE_WPE_PLATFORM=ON
 -DENABLE_WPE_PLATFORM_WAYLAND=OFF -DENABLE_WPE_PLATFORM_DRM=OFF -DENABLE_WPE_PLATFORM_HEADLESS=OFF`
 (a plataforma é a da Jangada) e sem `-DUSE_GTK4`; os pacotes passam a depender de
 `wpewebkit` (Arch), `wpewebkit` / `wpewebkit-devel` (Fedora 41+), `libwpewebkit-2.0-1`
@@ -236,11 +240,12 @@ pkg-config (o `cargo check` não liga nada):
 ```sh
 SYSTEM_DEPS_WPE_WEBKIT_2_0_NO_PKG_CONFIG=1 SYSTEM_DEPS_WPE_WEBKIT_2_0_LIB=WPEWebKit-2.0 \
 SYSTEM_DEPS_WPE_PLATFORM_2_0_NO_PKG_CONFIG=1 SYSTEM_DEPS_WPE_PLATFORM_2_0_LIB=WPEPlatform-2.0 \
-  cargo check -j $(( $(nproc) / 2 )) --no-default-features --features motor-wpe --bin jangada-wpe
+  cargo check -j $(( $(nproc) / 2 )) --no-default-features --features motor-wpe
 ```
 
-Com o WPE instalado, nada disso: `cargo build --no-default-features --features motor-wpe
---bin jangada-wpe`.
+Com o WPE instalado, nada disso: `cargo build --no-default-features --features motor-wpe`.
+(O binário de teste `jangada-wpe` das primeiras fases saiu: é o próprio `jangada`. Os
+comandos de hoje estão em [`COMPILAR-WPE.md`](COMPILAR-WPE.md), 2.2.)
 
 Cuidados encontrados lendo as crates:
 - `DisplayImpl::create_view(&self) -> &View`: o C espera a posse (transfer full) e a crate
