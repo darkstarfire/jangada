@@ -13,11 +13,14 @@ trap 'rm -rf "$tmp"' EXIT
 ./preparar.sh "$tmp/raiz"
 raiz="$tmp/raiz"
 v=$(cat "$raiz/versao"); rm -f "$raiz/versao"
+motor=$(cat "$raiz/motor"); rm -f "$raiz/motor"
+motor_nome=WebKitGTK
+[ "$motor" = wpe ] && motor_nome="WPE WebKit"
 mkdir -p "$raiz/install"
 cat > "$raiz/install/slack-desc" <<DESC
 jangada: jangada (o navegador do Glove OS)
 jangada:
-jangada: Navegador com o motor WebKitGTK e a janela do Glove. O motor vem
+jangada: Navegador com o motor $motor_nome e a janela do Glove. O motor vem
 jangada: junto (em /usr/lib/jangada/motor); o resto é do Slackware -current:
 jangada: gtk4, glib2, libsoup3, gstreamer e os plugins (base, good,
 jangada: bad-free, libav), icu4c, harfbuzz, libwebp, woff2, libsecret, mesa.

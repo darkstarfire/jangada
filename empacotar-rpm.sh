@@ -12,6 +12,15 @@ trap 'rm -rf "$tmp"' EXIT
 ./preparar.sh "$tmp/raiz"
 raiz="$tmp/raiz"
 v=$(cat "$raiz/versao"); rm -f "$raiz/versao"
+motor=$(cat "$raiz/motor"); rm -f "$raiz/motor"
+# As dependências do motor (JANGADA_MOTOR_TIPO no preparar.sh).
+if [ "$motor" = wpe ]; then
+    motor_nome="WPE WebKit"
+    motor_deps="wpewebkit >= 2.54"
+else
+    motor_nome="WebKitGTK"
+    motor_deps="webkitgtk6.0 >= 2.42 gtk4 >= 4.14"
+fi
 top="$tmp/rpm"
 mkdir -p "$top/SPECS" "$top/BUILD" "$top/RPMS" "$top/SOURCES" "$top/SRPMS" "$top/BUILDROOT"
 # A lista dos arquivos, para o %files.
@@ -24,10 +33,10 @@ cat > "$top/SPECS/jangada.spec" <<SPEC
 Name: jangada
 Version: $v
 Release: 1
-Summary: Jangada, the Glove OS web browser (WebKitGTK engine)
+Summary: Jangada, the Glove OS web browser ($motor_nome engine)
 License: GPL-3.0-or-later
 URL: https://github.com/fabioaacarneiro/jangada
-Requires: webkitgtk6.0 >= 2.42 gtk4 >= 4.14 glib2 libxkbcommon systemd-libs gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-openh264
+Requires: $motor_deps glib2 libxkbcommon systemd-libs gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-openh264
 Provides: glove-web
 Obsoletes: glove-web < 1.0.0
 Recommends: wl-clipboard curl gstreamer1-plugin-libav pipewire-gstreamer

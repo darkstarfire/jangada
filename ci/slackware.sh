@@ -34,7 +34,8 @@ motor="$motor_raiz/usr/lib/jangada/motor"
 # sem isso eles nem abrem, e a página fica preta. (Feito aqui, e não na compilação do motor:
 # vale também para o motor que vem do cache.)
 if command -v patchelf >/dev/null 2>&1; then
-    for f in "$motor"/libexec/webkitgtk-6.0/* "$motor"/lib/*.so.*; do
+    # (libexec/webkitgtk-6.0 no WebKitGTK, libexec/wpe-webkit-2.0 no WPE.)
+    for f in "$motor"/libexec/*/* "$motor"/lib/*.so.*; do
         [ -f "$f" ] && [ ! -L "$f" ] && patchelf --set-rpath /usr/lib/jangada/motor/lib "$f"
     done
 else
@@ -55,7 +56,12 @@ installpkg pacotes/jangada-*.tgz
 conferir
 # Os processos do motor (o da página, o da rede e o da GPU) no lugar instalado, e cada um
 # acha todas as bibliotecas (do motor e do sistema): sem isso a página fica preta.
-for f in /usr/lib/jangada/motor/libexec/webkitgtk-6.0/WebKitWebProcess /usr/lib/jangada/motor/libexec/webkitgtk-6.0/WebKitNetworkProcess /usr/lib/jangada/motor/libexec/webkitgtk-6.0/WebKitGPUProcess; do
+if [ "${JANGADA_MOTOR_TIPO:-gtk}" = wpe ]; then
+    processos="/usr/lib/jangada/motor/libexec/wpe-webkit-2.0/WPEWebProcess /usr/lib/jangada/motor/libexec/wpe-webkit-2.0/WPENetworkProcess /usr/lib/jangada/motor/libexec/wpe-webkit-2.0/WPEGPUProcess"
+else
+    processos="/usr/lib/jangada/motor/libexec/webkitgtk-6.0/WebKitWebProcess /usr/lib/jangada/motor/libexec/webkitgtk-6.0/WebKitNetworkProcess /usr/lib/jangada/motor/libexec/webkitgtk-6.0/WebKitGPUProcess"
+fi
+for f in $processos; do
     [ -x "$f" ] || { echo "ERRO: falta $f"; exit 1; }
     falta=$(LD_LIBRARY_PATH=/usr/lib/jangada/motor/lib ldd "$f" | grep "not found" || true)
     [ -z "$falta" ] || { echo "ERRO: $f não acha:"; echo "$falta"; exit 1; }

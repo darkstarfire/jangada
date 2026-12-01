@@ -13,20 +13,29 @@ trap 'rm -rf "$tmp"' EXIT
 ./preparar.sh "$tmp/raiz"
 raiz="$tmp/raiz"
 v=$(cat "$raiz/versao"); rm -f "$raiz/versao"
+motor=$(cat "$raiz/motor"); rm -f "$raiz/motor"
+# As dependências do motor (JANGADA_MOTOR_TIPO no preparar.sh).
+if [ "$motor" = wpe ]; then
+    motor_nome="WPE WebKit"
+    motor_deps="depend = wpewebkit"
+else
+    motor_nome="WebKitGTK"
+    motor_deps="depend = webkitgtk-6.0
+depend = gtk4"
+fi
 tamanho=$(du -sb "$raiz" | cut -f1)
 cat > "$raiz/.PKGINFO" <<PKG
 pkgname = jangada
 pkgbase = jangada
 pkgver = $v-1
-pkgdesc = Jangada, the Glove OS web browser (WebKitGTK engine)
+pkgdesc = Jangada, the Glove OS web browser ($motor_nome engine)
 url = https://github.com/fabioaacarneiro/jangada
 builddate = $(date +%s)
 packager = Glove OS
 size = $tamanho
 arch = x86_64
 license = GPL-3.0-or-later
-depend = webkitgtk-6.0
-depend = gtk4
+$motor_deps
 depend = glib2
 depend = libxkbcommon
 depend = systemd-libs

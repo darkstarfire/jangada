@@ -21,6 +21,7 @@ O resumo:
 | 3: entrada e laço de eventos | **Feita**, menos IME e toque (o Glove não oferece) | ver 3.1 |
 | 4: lacunas do WPE | **Feita**: imprimir/PDF e copiar imagem; inspetor parcial (o sandbox) | ver 4.1 |
 | 5: desempenho | **Parcial**: release medido na carga; rolagem, vídeo e WebRTC pedem a tela acesa | ver 5.1 |
+| 6: build e pacotes | **Feita** como opção (`JANGADA_MOTOR_TIPO=wpe`); o padrão continua o WebKitGTK | ver 6.1 |
 
 ### 0.1 Fase 0
 - `src/wpe/entrada.rs`: sem a escala (coordenadas e rolagem em pontos, como a plataforma
@@ -139,6 +140,36 @@ O resumo:
 - O `failed` do DMA-BUF continua sem acontecer aqui (o compositor aceita os formatos que
   oferece): o caminho escrito devolve o buffer ao motor e avisa no log; forçar a recusa
   arrisca um erro de protocolo que derruba a conexão do glove-ui, então não foi provocado.
+
+### 6.1 Fase 6
+- `JANGADA_MOTOR_TIPO=wpe` em `preparar.sh` (confere `wpe-webkit-2.0 >= 2.54` e
+  `wpe-platform-2.0`, compila com `motor-wpe`, anota o motor na árvore), nos quatro
+  empacotadores (dependências: `libwpewebkit-2.0-1 (>= 2.54)`, `wpewebkit >= 2.54`,
+  `wpewebkit`; `@MOTOR@` no `debian/control`) e no `ci/motor-slackware.sh` (o
+  `wpewebkit-2.54.3`, soma do `.sums` de wpewebkit.org, com `-DPORT=WPE
+  -DENABLE_WPE_PLATFORM=ON`, sem as plataformas prontas do WPE nem a API antiga). Os
+  processos do motor conferidos pelo `ci/slackware.sh` seguem o motor.
+- Conferido aqui: `JANGADA_MOTOR_TIPO=wpe CARGO_TARGET_DIR=target/wpe ./preparar.sh`
+  monta a árvore (o binário WPE gera os ícones; o `SOURCE` diz o motor) e o `Depends` do
+  `.deb` sai certo nos dois motores.
+- **Não conferido**: a compilação do motor WPE no CI (horas) e se os `wpewebkit` das
+  distribuições trazem a WPE Platform (sem ela a Jangada WPE não compila).
+- **O binário principal continua o do WebKitGTK.** A troca fica para quando a paridade
+  fechar: a conferência com a mão na sessão Wayland (fases 0 a 3), o inspetor (o sandbox)
+  e o IME (o compositor).
+
+### O que falta para trocar o motor padrão
+1. Na sessão Wayland com a tela acesa: a lista das fases 0 a 3 (página pela GPU, cliques,
+   rolagem, teclas e acentos, colar, `<select>`, enviar arquivo, janelinha, tela cheia) e
+   `ci/medir-wpe.sh` em páginas reais (rolagem, vídeo 1080p, WebRTC).
+2. Recompilar o pacote do WPE do sistema com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap` (e tirar
+   o link `/usr/local/bin/bwrap`).
+3. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
+   `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
+4. Um `WPEScreenSyncObserver` no ritmo do compositor; a sincronização explícita quando o
+   Glove tiver o protocolo.
+5. O PR do glove-ui (`jangada/wpe-dmabuf`) para o repositório de origem, ou o fork como
+   endereço oficial do submódulo.
 
 ## 1. Estado do Git
 

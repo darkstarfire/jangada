@@ -8,12 +8,24 @@
 #
 # Deixa a árvore em PASTA/usr/lib/jangada/motor. Se ela já existe com a mesma versão (o
 # cache do CI), não compila de novo. Leva umas duas horas na primeira vez.
+#
+# JANGADA_MOTOR_TIPO=wpe: o WPE WebKit (wpewebkit.org) com a WPE Platform API e sem as
+# plataformas prontas dele (a plataforma é a da Jangada) nem a API antiga (libwpe), em vez
+# do WebKitGTK (docs/PORTE-WPE.md).
 set -e
 cd "$(dirname "$0")/.."
 destino=${1:?uso: sh ci/motor-slackware.sh PASTA}
 # A versão do motor (a mesma linha das distribuições; subir aqui a cada correção).
 WEBKIT=2.54.3
 WEBKIT_SHA256=2779c1b46f88762e8400650271ba14452dc4e30b37059981552d8b562b7d0862
+# O WPE WebKit da mesma versão (a soma é a publicada em wpewebkit.org, no .sums).
+WPE_SHA256=787afd32ae23eac061621465390f44a462e874a9ebaba0b65521d7237fa8a5e4
+tipo=${JANGADA_MOTOR_TIPO:-gtk}
+case $tipo in
+    gtk) nome=WebKitGTK; pacote=webkitgtk; soma=$WEBKIT_SHA256; site=https://webkitgtk.org/releases ;;
+    wpe) nome="WPE WebKit"; pacote=wpewebkit; soma=$WPE_SHA256; site=https://wpewebkit.org/releases ;;
+    *) echo "motor-slackware.sh: JANGADA_MOTOR_TIPO deve ser gtk ou wpe" >&2; exit 1 ;;
+esac
 UNIFDEF=2.12
 UNIFDEF_SHA256=43ce0f02ecdcdc723b2475575563ddb192e988c886d368260bc0a63aee3ac400
 # Baixa do primeiro endereço que responder e confere pela soma fixada aqui (IPv4: no
@@ -34,8 +46,11 @@ baixar() {
     return 1
 }
 motor="$destino/usr/lib/jangada/motor"
-if [ -f "$motor/VERSAO" ] && [ "$(cat "$motor/VERSAO")" = "$WEBKIT" ]; then
-    echo "==> Motor WebKitGTK $WEBKIT já compilado (cache)"
+# A marca da árvore: o motor e a versão (o cache do CI de um não serve para o outro).
+marca=$WEBKIT
+[ "$tipo" = wpe ] && marca="wpe-$WEBKIT"
+if [ -f "$motor/VERSAO" ] && [ "$(cat "$motor/VERSAO")" = "$marca" ]; then
+    echo "==> Motor $nome $WEBKIT já compilado (cache)"
     exit 0
 fi
 rm -rf "$destino"
@@ -50,14 +65,23 @@ baixar "unifdef-$UNIFDEF.tar.xz" "$UNIFDEF_SHA256" \
 tar xf "unifdef-$UNIFDEF.tar.xz"
 # C17: no C23 (o GCC do -current), `constexpr` virou palavra reservada e o unifdef a usa como nome.
 make -s -C "unifdef-$UNIFDEF" CFLAGS="-O2 -std=gnu17" prefix=/usr/local install >/dev/null
-# O código do WebKitGTK (a soma é a publicada em webkitgtk.org, no .sums da versão).
-baixar "webkitgtk-$WEBKIT.tar.xz" "$WEBKIT_SHA256" "https://webkitgtk.org/releases/webkitgtk-$WEBKIT.tar.xz"
-tar xf "webkitgtk-$WEBKIT.tar.xz"
-cd "webkitgtk-$WEBKIT"
+# O código do motor (a soma é a publicada no site dele, no .sums da versão).
+baixar "$pacote-$WEBKIT.tar.xz" "$soma" "$site/$pacote-$WEBKIT.tar.xz"
+tar xf "$pacote-$WEBKIT.tar.xz"
+cd "$pacote-$WEBKIT"
+# A parte do porte: o GTK 4 ou a WPE Platform (sem as plataformas prontas do WPE nem a API
+# antiga, a libwpe: a Jangada traz a plataforma dela, docs/PORTE-WPE.md).
+if [ "$tipo" = wpe ]; then
+    porte="-DPORT=WPE -DENABLE_WPE_PLATFORM=ON -DENABLE_WPE_PLATFORM_WAYLAND=OFF -DENABLE_WPE_PLATFORM_DRM=OFF -DENABLE_WPE_PLATFORM_HEADLESS=OFF -DENABLE_WPE_LEGACY_API=OFF"
+else
+    porte="-DPORT=GTK -DUSE_GTK4=ON"
+fi
 # Só o que a Jangada usa (sem documentação, MiniBrowser, WebDriver, gamepad, voz). A
-# caixa de areia do motor (bubblewrap) fica de fora: o Slackware não a tem.
+# caixa de areia do motor (bubblewrap) fica de fora: o Slackware não a tem. (Onde ela
+# existir, o motor precisa do caminho certo dela: -DBWRAP_EXECUTABLE=/usr/bin/bwrap.)
+# shellcheck disable=SC2086
 cmake -S . -B build -GNinja \
-    -DPORT=GTK -DCMAKE_BUILD_TYPE=Release -DUSE_GTK4=ON \
+    $porte -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr/lib/jangada/motor -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_LIBEXECDIR=libexec \
     -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF -DENABLE_MINIBROWSER=OFF -DENABLE_WEBDRIVER=OFF \
     -DENABLE_BUBBLEWRAP_SANDBOX=OFF -DENABLE_GAMEPAD=OFF -DENABLE_SPEECH_SYNTHESIS=OFF -DENABLE_JOURNALD_LOG=OFF \
@@ -68,5 +92,5 @@ n=$(( $(nproc) / 2 ))
 ninja -C build -j "$n"
 DESTDIR="$destino" ninja -C build install >/dev/null
 strip --strip-unneeded "$motor"/lib/*.so.* 2>/dev/null || true
-printf '%s\n' "$WEBKIT" > "$motor/VERSAO"
-echo "==> Motor WebKitGTK $WEBKIT em $motor"
+printf '%s\n' "$marca" > "$motor/VERSAO"
+echo "==> Motor $nome $WEBKIT em $motor"

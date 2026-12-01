@@ -175,7 +175,23 @@ Para o WPE: o mesmo `motor-slackware.sh` serve com `-DPORT=WPE -DENABLE_WPE_PLAT
 -DENABLE_WPE_PLATFORM_WAYLAND=OFF -DENABLE_WPE_PLATFORM_DRM=OFF -DENABLE_WPE_PLATFORM_HEADLESS=OFF`
 (a plataforma é a da Jangada) e sem `-DUSE_GTK4`; os pacotes passam a depender de
 `wpewebkit` (Arch), `wpewebkit` / `wpewebkit-devel` (Fedora 41+), `libwpewebkit-2.0-1`
-(Debian/Ubuntu recentes). **Ainda não alterado**: só quando o binário WPE virar o principal.
+(Debian/Ubuntu recentes).
+
+**Feito (fase 6)**: `JANGADA_MOTOR_TIPO=wpe` escolhe o WPE em todo o caminho do pacote, e o
+padrão continua o WebKitGTK:
+- `preparar.sh` confere o `wpe-webkit-2.0 >= 2.54` e o `wpe-platform-2.0`, compila com
+  `--no-default-features --features motor-wpe` e anota o motor na árvore (`motor`);
+- `empacotar.sh` (`libwpewebkit-2.0-1 (>= 2.54)`), `empacotar-rpm.sh` (`wpewebkit >=
+  2.54`), `empacotar-arch.sh` (`wpewebkit`) e `empacotar-slackware.sh` declaram o motor
+  anotado (no `.deb`, `debian/control` tem `@MOTOR@`);
+- `ci/motor-slackware.sh` compila o `wpewebkit-2.54.3` (soma do `.sums` de wpewebkit.org)
+  com `-DPORT=WPE -DENABLE_WPE_PLATFORM=ON`, sem as plataformas prontas do WPE (Wayland,
+  DRM, headless) nem a API antiga (`-DENABLE_WPE_LEGACY_API=OFF`); a marca do cache é
+  `wpe-VERSÃO`; `ci/slackware.sh` confere os processos `WPE*Process`.
+- **Não conferido aqui**: a compilação do motor no CI (umas duas horas) e se os pacotes
+  `wpewebkit` das distribuições vêm com a WPE Platform ligada (sem ela a Jangada não
+  compila: `wpe-platform-2.0` falta). O binário principal **continua** o do WebKitGTK até
+  a paridade fechar (docs/RELATORIO-PARIDADE-WPE.md).
 
 ---
 
@@ -520,14 +536,5 @@ sem ele o processo da página aborta em "Failed to start dbus proxy").
   quase igual (tabela 2.3).
 
 ### Próximos passos
-1. Conferir com olho a página pela GPU (a lista acima) e recompilar o pacote do WPE com
-   `-DBWRAP_EXECUTABLE=/usr/bin/bwrap`.
-2. glove-ui (`ui/`): a GLib no laço (3.3: hoje a batida de 8 ms ainda roda com a página
-   desenhando) e um gancho de entrada crua (tecla apertada/solta com keycode e keysym,
-   toque, `wl_pointer.axis_source`).
-3. Sincronização explícita (`wp_linux_drm_syncobj_v1`) quando o Glove a tiver, e o
-   `WPEScreen` com a taxa da tela (hoje o WebKit usa o temporizador de 60 Hz).
-4. Passar o resto do `main.rs` para o `PaginaWeb` e escrever o `motor_wpe.rs` com os
-   mesmos sinais do `motor.rs`; depois o `main.rs` escolhe o motor pela feature.
-5. Lacunas: imprimir, IME, área de transferência da página, recusar janelas no `create`.
-6. CI e pacotes com o motor WPE (1.5).
+O andamento das fases 0 a 6 e o que falta para o WPE virar o motor padrão estão em
+`docs/RELATORIO-PARIDADE-WPE.md` ("O que falta para trocar o motor padrão").
