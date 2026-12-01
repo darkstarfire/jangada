@@ -39,7 +39,10 @@ thread_local! {
     /// A janela, para o motor: o WebKit só desenha a página que está numa janela, e é dela
     /// que a página tira a escala da tela.
     static JANELA: GloveToplevel = DISPLAY.with(|d| {
-        let t: GloveToplevel = glib::Object::builder().property("display", d).build();
+        // Todas as páginas na mesma janela (abas e janelinha): o padrão do WPE é uma só, e a
+        // segunda ficava sem janela, sem escala e sem formatos ("Failed to create GBM buffer
+        // … no valid format found").
+        let t: GloveToplevel = glib::Object::builder().property("display", d).property("max-views", u32::MAX).build();
         t.state_changed(ToplevelState::ACTIVE);
         t
     });

@@ -20,7 +20,7 @@ O resumo:
 | 2: a janela do navegador inteira no WPE | **Feita** (falta a conferência com a mão) | ver 2.1 |
 | 3: entrada e laço de eventos | **Feita**, menos IME e toque (o Glove não oferece) | ver 3.1 |
 | 4: lacunas do WPE | **Feita**: imprimir/PDF e copiar imagem; inspetor parcial (o sandbox) | ver 4.1 |
-| 5: desempenho | **Parcial**: release medido na carga; rolagem, vídeo e WebRTC pedem a tela acesa | ver 5.1 |
+| 5: desempenho | **Parcial**: release medido na carga, na animação e no YouTube (sem tela); o erro GBM e a CPU no YouTube resolvidos (5.2); rolagem e WebRTC com a mão pedem a tela acesa | ver 5.1 e 5.2 |
 | 6: build e pacotes | **Feita** como opção (`JANGADA_MOTOR_TIPO=wpe`); o padrão continua o WebKitGTK | ver 6.1 |
 
 ### 0.1 Fase 0
@@ -140,6 +140,49 @@ O resumo:
 - O `failed` do DMA-BUF continua sem acontecer aqui (o compositor aceita os formatos que
   oferece): o caminho escrito devolve o buffer ao motor e avisa no log; forçar a recusa
   arrisca um erro de protocolo que derruba a conexão do glove-ui, então não foi provocado.
+
+### 5.2 O erro GBM de 400x300 e a CPU no YouTube
+Sintomas (release, `JANGADA_WPE_DEBUG=1`, `ci/medir-wpe.sh https://www.youtube.com 15`):
+`Failed to create GBM buffer of size 400x300: no valid format found` repetido (e
+`1100x688` depois); 22 quadros/s em média com quedas a 1–14; 79% de CPU, 67% na Jangada.
+
+- **Erro GBM, causa**: a `JANELA` (o `WPEToplevel`) aceitava uma página só (`max-views`
+  padrão 1). A partir da segunda página (a janelinha de extensão, medida fora da tela em
+  400×300 pt, e a segunda aba), o `set_toplevel` falhava calado: a página ficava sem
+  escala e sem formatos (`wpe_view_get_preferred_buffer_formats` é `NULL` sem toplevel), e
+  o `AcceleratedSurface::RenderTargetEGLImage::create` do WebKit falhava a cada quadro com
+  `fourcc` 0. Achado pela desmontagem da `libWPEWebKit` (a mensagem sai quando o formato
+  escolhido é 0), pelo código do `AcceleratedSurface.cpp`/`WPEView.cpp` da 2.54 e
+  reproduzido abrindo a janelinha do uBlockTube: `toplevel` continuava `None` depois do
+  `set_toplevel`. **Correção**: `max-views = u32::MAX` (`src/motor_wpe.rs`). Depois: a
+  janelinha sai pela GPU com 500×375 px (escala 1.25) e nenhum erro GBM em janelinha,
+  duas abas ou YouTube.
+- **CPU, causa**: perfil por amostras (`gdb`, release com símbolos) e CPU por thread: a
+  thread principal da Jangada passa 38 de 40 amostras no `epoll_wait`; a CPU era da
+  thread `ListStore Queue` do WebKit compilando as regras dos escudos (6 s de CPU nos
+  primeiros 10 s). O `ci/medir-wpe.sh` usa um perfil temporário, sem os filtros
+  compilados: a medida era da compilação, não da página. No perfil de verdade os filtros
+  ficam em `~/.cache/jangada/shields/compiled` (compilados em 29/11, valem para os dois
+  motores, mesma versão 2.54.3). **Correção** no script: copia os filtros compilados
+  para o perfil temporário (e avisa quando não há).
+- **Quadros, causa**: o log contava quadros pelo tempo todo, inclusive com a página
+  parada (sem dano o motor não manda quadro): uma página estática aparecia como
+  "1 quadros/s". **Correção** (`src/wpe/gpu.rs`): o ritmo só enquanto anima (mais de
+  0,5 s sem quadro recomeça a conta) e o maior intervalo entre quadros, que é onde
+  aparece um engasgo; o script mostra o pior intervalo.
+- **Números** (release, labwc headless a 60 Hz porque a tela do Glove estava travada,
+  15 s):
+
+  | página | antes | depois |
+  |---|---|---|
+  | YouTube (vídeo) | Jangada 55%, 19 quadros/s (perfil novo) | Jangada 1%, `WPEWebProcess` 47% |
+  | YouTube (início) | — | Jangada 0%, total 5% (página parada) |
+  | animação rAF | — | 61 quadros/s, Jangada 3%, total 11% |
+  | animação, SHM | — | Jangada 31%, total 51% |
+
+- Ficou: a medida com a mão na tela acesa do Glove (escala 1.25), rolando o YouTube e
+  com o vídeo em 1080p. O vídeo gasta no processo da página (a decodificação), não na
+  Jangada.
 
 ### 6.1 Fase 6
 - `JANGADA_MOTOR_TIPO=wpe` em `preparar.sh` (confere `wpe-webkit-2.0 >= 2.54` e

@@ -174,8 +174,9 @@ pub struct Gpu {
     soltos: Rc<RefCell<Vec<(u32, u64)>>>,
     proximo_buffer: Cell<u64>,
     ultimo_quadro: Cell<Option<Instant>>,
-    /// Quadros desde o último aviso do ritmo no log (e quando ele foi).
-    contagem: Cell<(u32, Option<Instant>)>,
+    /// Quadros desde o último aviso do ritmo no log, quando ele começou e o maior
+    /// intervalo entre dois quadros nele.
+    contagem: Cell<(u32, Option<Instant>, Duration)>,
 }
 
 /// O que o compositor oferece para a GPU.
@@ -259,7 +260,7 @@ impl Gpu {
             soltos: Rc::default(),
             proximo_buffer: Cell::new(1),
             ultimo_quadro: Cell::new(None),
-            contagem: Cell::new((0, None)),
+            contagem: Cell::new((0, None, Duration::ZERO)),
         }))
     }
 
@@ -414,16 +415,25 @@ impl Gpu {
         }
         drop(e);
         let agora = Instant::now();
-        self.ultimo_quadro.set(Some(agora));
+        let antes = self.ultimo_quadro.replace(Some(agora));
         if depurar() {
-            let (n, desde) = self.contagem.get();
-            let desde = desde.unwrap_or(agora);
-            let passou = agora.duration_since(desde);
-            if passou >= Duration::from_secs(2) {
-                eprintln!("jangada: GPU {:.0} quadros/s", (n + 1) as f64 / passou.as_secs_f64());
-                self.contagem.set((0, Some(agora)));
-            } else {
-                self.contagem.set((n + 1, Some(desde)));
+            // O ritmo só enquanto a página anima: um intervalo de mais de meio segundo é a
+            // página parada (sem dano, sem quadro), não um engasgo; a conta recomeça. Com
+            // o maior intervalo da janela, que é onde aparece um engasgo.
+            let (n, desde, maior) = self.contagem.get();
+            let intervalo = antes.map(|a| agora.duration_since(a)).unwrap_or_default();
+            match desde {
+                Some(d) if intervalo <= Duration::from_millis(500) => {
+                    let maior = maior.max(intervalo);
+                    let passou = agora.duration_since(d);
+                    if passou >= Duration::from_secs(2) {
+                        eprintln!("jangada: GPU {:.0} quadros/s (maior intervalo {} ms)", (n + 1) as f64 / passou.as_secs_f64(), maior.as_millis());
+                        self.contagem.set((0, Some(agora), Duration::ZERO));
+                    } else {
+                        self.contagem.set((n + 1, Some(d), maior));
+                    }
+                }
+                _ => self.contagem.set((0, Some(agora), Duration::ZERO)),
             }
         }
         let _ = self.conn.flush();

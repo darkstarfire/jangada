@@ -475,7 +475,24 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
 - **Log** (`JANGADA_WPE_DEBUG=1`): o caminho escolhido (ou o motivo de ficar na CPU), a
   placa e os formatos oferecidos; o tipo e o tamanho dos quadros quando mudam; cada
   buffer DMA-BUF novo (formato, modificador, planos com offset/stride); o tamanho
-  mostrado; o ritmo (quadros/s a cada 2 s).
+  mostrado; o ritmo (quadros/s a cada 2 s enquanto a página anima, com o maior intervalo
+  entre dois quadros; mais de meio segundo sem quadro é a página parada, e a conta
+  recomeça, em vez de aparecer como "1 quadros/s").
+
+### 3.5 A janela do motor aceita todas as páginas (o erro "GBM 400x300")
+
+- **Sintoma**: `Failed to create GBM buffer of size 400x300: no valid format found` ao abrir
+  a janelinha de uma extensão (400×300 é o tamanho em que ela se mede, fora da tela), e
+  o mesmo com 1100x688 numa segunda aba.
+- **Causa**: o `WPEToplevel` aceita uma página só se ninguém disser outra coisa
+  (`max-views` vale 1). A `JANELA` da Jangada nascia assim: a primeira aba entrava, e o
+  `wpe_view_set_toplevel` das outras páginas (abas, janelinha) não fazia nada, sem aviso.
+  Uma página sem janela não tem escala (fica em 1, daí 400×300 e não 500×375 px) nem
+  formatos: `wpe_view_get_preferred_buffer_formats` devolve `NULL` sem toplevel, o
+  processo da página recebe a lista vazia e o `SwapChain::setupBufferFormat` do WebKit
+  não acha formato (`fourcc` 0 → "no valid format found" a cada quadro).
+- **Correção**: a `JANELA` nasce com `max-views = u32::MAX` (`src/motor_wpe.rs`). A
+  janelinha passa a sair pela GPU com 500×375 px (escala 1.25), sem erro.
 
 ---
 
@@ -499,6 +516,19 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
 
   No SHM a Jangada converte e copia cada quadro duas vezes e o glove-ui ainda procura o
   que mudou: a janela não dá conta, e a página espera.
+- Medido na release (2026-12-01, compositor sem tela: labwc headless a 60 Hz, escala 1,
+  15 s, `ci/medir-wpe.sh` com os filtros dos escudos já compilados):
+
+  | página | quadros/s (GPU) | Jangada | `WPEWebProcess` |
+  |---|---|---|---|
+  | animação `requestAnimationFrame` | 61 | 3% | 7% |
+  | vídeo no YouTube | o do vídeo | 1% | 47% (decodificação) |
+  | animação pela CPU (`JANGADA_WPE_SHM=1`) | — | 31% | 20% |
+
+  Os 67% da Jangada medidos antes no YouTube eram o WebKit compilando as regras dos
+  escudos (thread `ListStore Queue`, uns 6 s de CPU): o perfil temporário do script não
+  tinha os filtros compilados. No perfil de verdade isso só acontece na primeira abertura
+  e quando as listas são atualizadas. O script agora copia os filtros já compilados.
 - Com a tela travada e apagada (DPMS do Glove), o compositor não desenha e não manda
   `frame` a ninguém: a página para no primeiro quadro até a tela acender (normal; não é
   falha do caminho da GPU).
