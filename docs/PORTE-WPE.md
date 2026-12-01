@@ -546,6 +546,11 @@ sistema foi recompilado assim e instalado, e grava `/usr/bin/bwrap` (o
   Os cliques, o menu das extensões e a medida foram reproduzidos e conferidos assim, com um
   mouse virtual e capturas de tela (`docs/RELATORIO-PARIDADE-WPE.md`, 7.2).
 
+- Onde fica cada binário: `cargo build` e `cargo build --release` montam o motor padrão
+  (WebKitGTK) em `target/debug` e `target/release`; o WPE em release vai para
+  `target/wpe/release/jangada` (`--no-default-features --features motor-wpe --target-dir
+  target/wpe`). O `target/debug/jangada` é o do último `cargo build`, de qualquer motor.
+
 ### O que ainda não foi conferido (pede a sessão Wayland com alguém olhando)
 - **A imagem na tela pelo caminho da GPU**: o Glove não tem captura de tela
   (`screencopy`), então daqui só se confere que o compositor aceita os buffers e manda

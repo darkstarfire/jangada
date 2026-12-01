@@ -333,6 +333,32 @@ diz para abrir com `JANGADA_WPE_SHM=1`); num driver Mesa o mapeamento existe, ma
 conferido aqui. Pedir buffers lineares (`BufferFormatUsage::Mapping`) não serve na NVIDIA:
 o GBM dela recusa criá-los (`Invalid argument`).
 
+### 7.5 A tela cinza do release e a barra de menus vazia
+**A tela cinza era o motor GTK, não o WPE.** `cargo build --release` monta o motor padrão
+(WebKitGTK) em `target/release/jangada`; o release do WPE fica em
+`target/wpe/release/jangada` (`--target-dir target/wpe`, para não sobrescrever o do GTK).
+Conferido: o release do WPE mostra a página, pela GPU, sem tela e no Glove. A cinza vinha
+do release do GTK, e de um defeito da Jangada: o `main()` punha
+`/usr/lib/jangada/motor/lib` (o motor que o pacote leva) no `LD_LIBRARY_PATH` sempre que a
+pasta existia. Um binário compilado aqui carrega o WebKitGTK do sistema, mas os processos
+do motor (página, rede) herdavam a variável e carregavam o do pacote, outra build: os dois
+lados não se entendiam (`Received invalid message: 'NetworkProcess_IsGrandfatheredReply'`,
+centenas de vezes) e a página nunca chegava (visto em `/proc/<pid>/maps`: a Jangada com
+`/usr/lib64/libwebkitgtk-6.0.so`, os processos do motor com
+`/usr/lib/jangada/motor/lib/libwebkitgtk-6.0.so`). Agora a pasta só entra quando o próprio
+processo carregou o motor dela (`motor_do_pacote`, lido de `/proc/self/maps`), com teste.
+Conferido: o release do GTK mostra a página, sem nenhum `invalid message`. O pacote do WPE
+não é afetado (a pasta só tem o WebKitGTK).
+
+**A barra de menus vazia era a falta de `GLOVE_MENU_SOCKET`.** O Glove só passa a variável
+aos programas que ele abre (o terminal dele); aberta de outro terminal, com só o
+`WAYLAND_DISPLAY` do Glove, a Jangada não achava o socket dos menus, e a barra mostrava só
+"Jangada" e "Janela" (conferido no Glove). O glove-ui agora acha o socket pelo nome que o
+Glove dá a ele, `$XDG_RUNTIME_DIR/glove-menus-<WAYLAND_DISPLAY>` (`glove_menu_socket()`,
+nos dois backends, nos menus de contexto e no `COPIAR`), com teste. Conferido no Glove, sem
+a variável: a barra mostra Arquivo, Editar, Visualizar, Downloads, Histórico, Favoritos e
+Extensões.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa: a lista das fases 0 a 3 (página pela GPU, cliques,
    rolagem, teclas e acentos, colar, `<select>`, enviar arquivo, janelinha, tela cheia), o
@@ -358,7 +384,7 @@ o GBM dela recusa criá-los (`Invalid argument`).
 |---|---|
 | Jangada `port/wpe-webkit-glove-ui-fork` (**ativa**, no GitHub) | 16 commits do porte sobre o `d16378f` (Jangada 2.2.1), mais o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (no GitHub) | Parou em `8b0b7f1` (os 6 commits iniciais e o relatório da auditoria). O submódulo aponta para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe: um clone novo com submódulos falha. Fica como histórico |
-| glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `625098c`, o que o submódulo aponta: 4 commits sobre o 0.2.84. `6608a3a` (`Ui::wayland()`, `App::events_dispatched`), `356976c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `5f36a20` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `625098c` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`) |
+| glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `da7bcde`, o que o submódulo aponta: 5 commits sobre o 0.2.84. `6608a3a` (`Ui::wayland()`, `App::events_dispatched`), `356976c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `5f36a20` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `625098c` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `da7bcde` (`glove_menu_socket()`) |
 
 Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 

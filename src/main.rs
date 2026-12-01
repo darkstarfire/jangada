@@ -200,6 +200,18 @@ pub fn site(url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn so_o_motor_do_pacote_leva_a_pasta_dele() {
+        let linha = |c: &str| format!("7f0000000000-7f0000100000 r-xp 00000000 08:01 123  {c}\n");
+        // O binário do pacote: o motor vem da pasta dele.
+        assert!(super::motor_do_pacote(&linha("/usr/lib/jangada/motor/lib/libwebkitgtk-6.0.so.4.19.6")));
+        // Um compilado aqui: o motor do sistema, mesmo com o pacote instalado.
+        assert!(!super::motor_do_pacote(&linha("/usr/lib64/libwebkitgtk-6.0.so.4.19.6")));
+        assert!(!super::motor_do_pacote(&linha("/usr/lib64/libWPEWebKit-2.0.so.1.11.6")));
+        // Outra biblioteca da pasta não conta.
+        assert!(!super::motor_do_pacote(&linha("/usr/lib/jangada/motor/lib/libjavascriptcoregtk-6.0.so.1")));
+    }
+
     use super::*;
 
     /// Todo texto com tr! tem a tradução em locales/en.po.
@@ -4400,12 +4412,24 @@ fn caber(largura: Option<i32>, altura: Option<i32>) -> (u32, u32) {
 /// Where the engine travels with the Jangada (Slackware: the system has no WebKitGTK).
 const MOTOR_LIB: &str = "/usr/lib/jangada/motor/lib";
 
+/// This process loaded its engine library (WebKitGTK or WPE WebKit) from [`MOTOR_LIB`]
+/// (`maps`: the contents of `/proc/self/maps`).
+fn motor_do_pacote(maps: &str) -> bool {
+    maps.lines()
+        .filter_map(|l| l.split_whitespace().nth(5))
+        .any(|caminho| caminho.starts_with(MOTOR_LIB) && (caminho.contains("libwebkitgtk-6.0.so") || caminho.contains("libWPEWebKit-2.0.so")))
+}
+
 fn main() -> std::process::ExitCode {
     // The processes of the engine (the page, the network, the GPU) are other programs: with
     // the engine of the package they must find its libraries too (the package also writes
-    // the path in them; this covers a package made before that). Still one thread only:
-    // changing the environment here is safe.
-    if std::path::Path::new(MOTOR_LIB).is_dir() {
+    // the path in them; this covers a package made before that). Only when this process
+    // itself runs on the engine of the package: a Jangada built here (with the system
+    // WebKit) on a machine that also has the package installed would send its engine
+    // processes to the other WebKit build, they would not understand each other ("Received
+    // invalid message") and the page would stay grey. Still one thread only: changing the
+    // environment here is safe.
+    if std::fs::read_to_string("/proc/self/maps").is_ok_and(|m| motor_do_pacote(&m)) {
         let atual = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
         if !atual.split(':').any(|p| p == MOTOR_LIB) {
             let novo = if atual.is_empty() { MOTOR_LIB.to_string() } else { format!("{MOTOR_LIB}:{atual}") };
