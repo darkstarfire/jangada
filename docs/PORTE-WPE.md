@@ -496,13 +496,13 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
 
 ---
 
-## 4. Estado (branch `port/wpe-webkit`)
+## 4. Estado (branch `port/wpe-webkit-glove-ui-fork`, `e1bf470`)
 
 ### O que compila e roda (conferido nesta máquina, WPE 2.54.3 instalado)
-- `cargo test` (padrão, WebKitGTK): limpo, 33 testes passando. glove-ui (`ui/`, com e sem
-  a feature `gtk`): limpo, 13 testes passando.
+- `cargo test` (padrão, WebKitGTK): limpo, 33 testes passando. glove-ui
+  (`cargo test -p glove-ui`, com e sem a feature `gtk`): limpo, 13 testes passando.
 - `cargo build --no-default-features --features motor-wpe`: o **navegador inteiro**
-  (`jangada`) no WPE, sem erros nem avisos; `cargo test` do mesmo: 39 testes passando.
+  (`jangada`) no WPE, sem erros nem avisos; `cargo test` do mesmo: 45 testes passando.
 - `jangada --private https://example.com` (WPE) abre pelo caminho da GPU: a página na
   área de 1100×688 pontos embaixo das barras da Jangada, quadros `XR24` +
   `INTEL_Y_TILED_CCS` de 1375×860 px.
@@ -553,17 +553,17 @@ sem ele o processo da página aborta em "Failed to start dbus proxy").
   `Canvas` ali) fica **embaixo** da subsuperfície. O erro de carregamento vai numa
   faixa entre a barra e a página; as listas e menus do glove-ui são superfícies
   próprias e ficam por cima.
-- A entrada com a mão na janela: cliques, rolagem, texto digitado, atalhos, o cursor da
-  página; e se o `GloveIme` sem `view` basta. (As coordenadas e a rolagem vão em pontos,
+- A entrada com a mão na janela: cliques, rolagem, texto digitado, teclas mortas, atalhos,
+  o cursor da página. (As coordenadas e a rolagem vão em pontos,
   sem a escala, como na plataforma Wayland do WPE: corrigido depois de a view passar a
   ficar em pontos.)
 - Drivers sem modificadores ou com só `INVALID`, várias placas (o compositor numa, o
   motor noutra) e o `zwp_linux_dmabuf_v1` v3 (sem feedback: fica na CPU).
-- O estado ativo da janela é fixo (`ACTIVE`): falta seguir o foco real da janela.
-- Teclado sem keycode de hardware nem tecla solta; sem toque; sem IME.
-- Ficam de fora do binário WPE: abas, downloads, extensões, escudos, senhas, menu de
-  contexto, diálogos, permissões, tela cheia. Tudo isso já existe no `motor.rs` e passa
-  quase igual (tabela 2.3).
+- Os recursos do navegador inteiro no WPE (abas, janelinha das extensões, `<select>`,
+  enviar e soltar arquivos, tela cheia, diálogos, permissões, downloads): compilam e
+  passam nos testes, mas não foram vistos com a mão.
+- Sem toque (o glove-ui não trata `wl_touch`) e sem IME (o Glove não tem
+  `zwp_text_input_v3`; o `GloveIme` fica vazio).
 
 ### Próximos passos
 O andamento das fases 0 a 6 e o que falta para o WPE virar o motor padrão estão em
