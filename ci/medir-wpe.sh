@@ -66,13 +66,15 @@ medir() {
     # disse ter mostrado.
     awk -v ini=4000 -v fim=$(( 4000 + seg * 1000 )) -v seg="$seg" '
         /quadro (GPU|SHM) entregue/ { t=$(NF-1)+0; if (t>=ini && t<=fim) { n++; if (ant && t-ant>maior) maior=t-ant; ant=t } }
-        /quadro GPU na tela/ { t=$(NF-1)+0; if (t>=ini && t<=fim) tela++ }
+        /quadro (GPU|SHM) na tela/ { t=$(NF-1)+0; if (t>=ini && t<=fim) tela++ }
         /quadro (GPU|SHM) entregue/ { total++ }
         END {
-            printf "     quadros: %d entregues (%.1f/s), %d mostrados pelo compositor, maior intervalo %d ms; %d desde a abertura\n", n, n/seg, tela, maior, total
+            # Mostrados: na GPU, o `frame` do compositor para a página; no SHM (sem superfície
+            # da página), os que a janela desenhou.
+            printf "     quadros: %d entregues (%.1f/s), %d mostrados (%s), maior intervalo %d ms; %d desde a abertura\n", n, n/seg, tela, (FILENAME ~ /shm/ ? "desenhados pela janela" : "pelo compositor"), maior, total
             if (total == 0) print "     nenhum quadro desde a abertura: a página não chegou a desenhar (veja o log)"
             else if (n == 0) print "     nenhum quadro na medida: a página ficou parada (nada mudou na tela) ou a janela parou de receber quadros"
-            else if (tela == 0 && FILENAME ~ /gpu/) print "     o compositor não mostrou nenhum: a janela estava escondida (outra área de trabalho, minimizada, tela apagada)"
+            else if (tela == 0) print "     o compositor não mostrou nenhum: a janela estava escondida (outra área de trabalho, minimizada, tela apagada)"
         }' "$tmp/$rotulo.log"
     # O caminho escolhido (sem a lista inteira de formatos) e o formato que o motor usou.
     { grep -m1 -E "caminho" "$tmp/$rotulo.log" || true; } | awk -F', formatos: ' '{ if (NF > 1) { n = split($2, f, " "); printf "%s, %d formatos (o primeiro: %s)\n", $1, n, f[1] } else print $1 }'

@@ -138,6 +138,9 @@ impl Entrada {
         let descer = |e: &mut Self, b: u32| {
             e.botoes |= modificador_do_botao(b);
             let n = view.compute_press_count(x, y, b, t);
+            if b == BTN_DIREITO && crate::plataforma::depurar() {
+                eprintln!("jangada: menu de contexto: botão direito na página em ({x:.0}, {y:.0})");
+            }
             view.event(&Event::pointer_button_new(EventType::PointerDown, view, fonte, t, teclas | e.botoes, b, x, y, n));
         };
         if dentro && ui.mouse_pressed() {

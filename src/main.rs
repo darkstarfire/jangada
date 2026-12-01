@@ -1673,7 +1673,15 @@ impl Navegador {
             itens.push(MenuItem::new("ctx-inspecionar", tr!("Inspecionar Elemento"), ""));
         }
         self.ctx_dados = Some(c.clone());
-        ui.context_menu((area.x + c.x as f32, area.y + c.y as f32), &itens);
+        let mostrado = ui.context_menu((area.x + c.x as f32, area.y + c.y as f32), &itens);
+        #[cfg(feature = "motor-wpe")]
+        if plataforma::depurar() {
+            match mostrado {
+                true => eprintln!("jangada: menu de contexto: {} itens pedidos ao Glove em ({}, {})", itens.len(), area.x + c.x as f32, area.y + c.y as f32),
+                false => eprintln!("jangada: menu de contexto: sem o Glove (GLOVE_MENU_SOCKET vazio), o menu não aparece"),
+            }
+        }
+        let _ = mostrado;
     }
 
     fn acao_contexto(&mut self, id: &str) {

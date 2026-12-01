@@ -881,6 +881,10 @@ fn ligar(p: &Shared, view: &WebView) {
     {
         let fraco = fraco.clone();
         view.connect_context_menu(move |v, _, hit| {
+            #[cfg(feature = "motor-wpe")]
+            if crate::plataforma::depurar() {
+                eprintln!("jangada: menu de contexto: o motor pediu (link {}, imagem {}, seleção {}, editável {})", hit.context_is_link(), hit.context_is_image(), hit.context_is_selection(), hit.context_is_editable());
+            }
             let Some(p) = fraco.upgrade() else { return true };
             let (x, y) = p.borrow().mouse;
             let mut c = Contexto {

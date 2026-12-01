@@ -258,6 +258,31 @@ Um aviso para quem for medir sem tela numa sessão X11: o compositor sem tela n�
 com o socket `wayland-0`, porque os programas GTK e Qt tentam primeiro ele e abririam lá,
 invisíveis. O `ci/medir-wpe.sh` explica como segurar a trava do `wayland-0` antes.
 
+### 7.3 O menu de contexto no Glove e os quadros mostrados no SHM
+**Quadros mostrados no SHM.** A medida de `ci/medir-wpe.sh https://youtube.com 20`
+dizia "0 mostrados pelo compositor" no SHM. Não era falha de apresentação: no caminho SHM
+a página não tem superfície própria, então não existe `frame` do compositor para ela; o
+quadro aparece quando a janela do glove-ui o desenha. O script só contava o `frame` da
+subsuperfície (GPU). Agora `Lugar::desenhar` registra "quadro SHM na tela" ao desenhar um
+quadro novo (`JANGADA_WPE_DEBUG=2`), e o script diz de onde vem a conta ("pelo
+compositor" na GPU, "desenhados pela janela" no SHM). Medido sem tela: animação SHM com 50
+entregues e 50 desenhados.
+
+**Menu de contexto nos sites (em investigação).** Comprovado até aqui:
+- Sem tela (labwc, mouse virtual, um Glove falso no `GLOVE_MENU_SOCKET`): o clique direito
+  chega à página como `WPE_BUTTON_SECONDARY`, o motor emite `context-menu` (com o link,
+  a imagem, a seleção), a Jangada manda `CTX … CTXEND` com os itens certos, com o clique
+  lento e com o rápido (apertar e soltar no mesmo quadro), e a resposta `ACT` executa a
+  ação (conferido: Abrir Link em Nova Aba abre a aba).
+- No Glove de verdade: o compositor desenha o menu quando recebe o `CTX` daquela janela
+  (mandado à mão pelo socket de menus, com o PID da Jangada).
+- No Glove de verdade, o clique direito da pessoa não gerou `CTX`. Ainda não se sabe em
+  que etapa para: não há mouse virtual no Glove para repetir sem alguém.
+
+Para fechar: com `JANGADA_WPE_DEBUG=1`, cada etapa vai para o terminal ("botão direito
+na página", "o motor pediu", "N itens pedidos ao Glove" ou "sem o Glove"). Um clique
+direito na sessão do Glove mostra onde o caminho para.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa: a lista das fases 0 a 3 (página pela GPU, cliques,
    rolagem, teclas e acentos, colar, `<select>`, enviar arquivo, janelinha, tela cheia), o
@@ -410,7 +435,7 @@ Legenda:
 | Permissões (câmera, microfone, localização, notificação) | **Feito** | `connect_permission_request`; o pedido de mídia em `motor_wpe::midia` |
 | Pop-ups, `window.open`, clique do meio | **Feito** | `create` com recusa e `decide-policy` em `motor.rs` |
 | Ctrl+clique (aba nova) e Shift+clique num link | **Feito** | (Antes da 7.2 nenhum clique virava `click`.) Os eventos do mouse levam os modificadores do teclado desde a auditoria (7.1); antes iam vazios e o `decide-policy` nunca via o Ctrl |
-| Menu de contexto | **Feito** | `connect_context_menu`; o menu é do glove-ui |
+| Menu de contexto | **Parcial** | `connect_context_menu`; o menu é o do Glove (`CTX`). Funciona sem tela, com as ações; no Glove de verdade não apareceu no teste da pessoa (7.3, em investigação) |
 | Lista do `<select>` | **Feito** | `show-option-menu`; a lista é desenhada pela Jangada |
 | Escolher arquivo para enviar | **Feito** | `run-file-chooser` + o seletor do glove-ui |
 | Buscar na página (Ctrl+F) | **Feito** | `FindController` em `motor.rs` |

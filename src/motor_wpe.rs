@@ -540,6 +540,11 @@ impl Lugar {
         let sup = view.and_then(|v| v.wpe_view()).and_then(|v| v.downcast::<GloveView>().ok());
         if let (Some(view), Some(sup)) = (view, &sup) {
             if let Some(q) = sup.tomar_quadro() {
+                // No caminho SHM a página não tem superfície própria (nem `frame` do
+                // compositor): o quadro aparece quando a janela o desenha, aqui.
+                if crate::plataforma::depurar_quadros() {
+                    eprintln!("jangada: quadro SHM na tela {} ms", crate::plataforma::ms());
+                }
                 self.quadro = Some((view.downgrade(), q));
             }
         }
