@@ -173,6 +173,9 @@ mod imp {
                     None => gpu.esconder(id),
                 }
             }
+            if super::depurar_quadros() {
+                eprintln!("jangada: quadro SHM entregue {} ms", super::ms());
+            }
             // Um quadro que a janela não chegou a mostrar é trocado pelo novo (e devolvido
             // ao motor, senão ele espera para sempre).
             if let Some(velho) = self.quadro.replace(Some(buffer)) {
@@ -268,6 +271,20 @@ glib::wrapper! {
 pub fn depurar() -> bool {
     thread_local!(static D: bool = std::env::var_os("JANGADA_WPE_DEBUG").is_some());
     D.with(|d| *d)
+}
+
+/// `JANGADA_WPE_DEBUG=2`: também uma linha por quadro (entregue ao compositor, mostrado por
+/// ele, ou desenhado pela CPU), com o tempo desde que a plataforma subiu. É o que o
+/// `ci/medir-wpe.sh` conta.
+pub fn depurar_quadros() -> bool {
+    thread_local!(static D: bool = std::env::var("JANGADA_WPE_DEBUG").is_ok_and(|v| v == "2"));
+    D.with(|d| *d)
+}
+
+/// Milissegundos desde a primeira chamada (a plataforma subindo).
+pub fn ms() -> u128 {
+    static INICIO: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    INICIO.get_or_init(std::time::Instant::now).elapsed().as_millis()
 }
 
 impl GloveDisplay {

@@ -235,6 +235,29 @@ Verificado depois das correções: GTK e WPE em debug e em release sem avisos; t
 sem `gtk`). O clippy caiu de 52 para 51 avisos no GTK e de 60 para 58 no WPE (todos de
 estilo); o do `glove-ui` ficou em 31.
 
+### 7.2 O primeiro teste com a tela: o menu das extensões, os cliques e a medida
+O teste com a tela acesa na sessão Wayland achou três problemas. Os três foram reproduzidos
+num labwc sem tela na placa desta máquina (NVIDIA, driver 580), com um mouse virtual
+(`zwlr_virtual_pointer_v1`) e capturas de tela (`zwlr_screencopy_v1`), e conferidos
+depois da correção do mesmo jeito.
+
+| Problema | Causa | Correção |
+|---|---|---|
+| Os botões do player do YouTube não respondiam ao clique (o Espaço e selecionar texto funcionavam) | A Jangada mandava os botões com o código do kernel (`BTN_LEFT` = 0x110); o WPE os numera 1, 2 e 3 (`WPE_BUTTON_PRIMARY`, `_MIDDLE`, `_SECONDARY`, `WPEEvent.h`). Para o WebKit, 0x110 não era o botão esquerdo: `pointerdown`, `mousedown`, `pointerup` e `mouseup` chegavam, mas o soltar nunca virava `click`, nem num `<button>` simples. Selecionar texto não depende de `click`, por isso funcionava. Já era assim antes da 7.1 | `src/wpe/entrada.rs`: os botões pela numeração do WPE; a contagem de cliques pela da `WPEView` (`wpe_view_compute_press_count`, como a plataforma Wayland do WPE). Conferido: o `click` chega ao botão e à `div` da página de teste. O direito e o do meio também passam a ser reconhecidos |
+| Escolher um item no menu das extensões (a peça) só fechava o menu | Um clique rápido aperta e solta no mesmo quadro: o item abre a janelinha e, no mesmo quadro, a `janelinha()` via o botão apertado fora dela (ela ainda não tem lugar) e fora da âncora (a peça), e a fechava. E o clique atravessava o menu e chegava ao site embaixo dele | `src/main.rs`: o clique que abriu a janelinha não conta como clique fora dela (`popup_nova`); o painel das extensões fica com o mouse, como as sugestões da barra (`painel_rect`). Conferido com aperto e soltura no mesmo quadro: a janelinha abre, Opções abre a aba, e a página não recebe o clique |
+| `ci/medir-wpe.sh https://youtube.com 20` dizia "sem quadros pela GPU", com `AR24:0x03000000004fe010` | O script só contava as linhas "GPU N quadros/s", que saem depois de 2 s seguidos de animação: o início do YouTube desenha de vez em quando (medido: 19 quadros em 20 s, intervalos de até 4 s), então não saía linha nenhuma. A medida SHM sempre dizia isso, por definição. `0x03…` é o fabricante NVIDIA (o bloco linear), não um erro: o log só sabia os nomes da Intel | `JANGADA_WPE_DEBUG=2`: uma linha por quadro entregue (GPU ou SHM) e por quadro mostrado pelo compositor. O script conta os dois na medida, separa página parada de janela sem quadros (escondida, tela apagada), resume os formatos, mostra o que o motor usou e os erros, e guarda os logs. Os modificadores saem pelo fabricante ("NVIDIA:0x4fe010") |
+
+Medido assim (labwc sem tela na NVIDIA, 60 Hz, build de depuração, 5 a 20 s):
+
+| página | GPU | SHM |
+|---|---|---|
+| animação `requestAnimationFrame` | 60,8 quadros/s, todos mostrados; 14% de CPU (Jangada 4%) | 9,8 quadros/s; 116% de CPU (Jangada 109%) |
+| início do YouTube | 0,9 quadros/s (a página quase parada); 16% de CPU | 0,1 quadros/s |
+
+Um aviso para quem for medir sem tela numa sessão X11: o compositor sem tela não pode ficar
+com o socket `wayland-0`, porque os programas GTK e Qt tentam primeiro ele e abririam lá,
+invisíveis. O `ci/medir-wpe.sh` explica como segurar a trava do `wayland-0` antes.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa: a lista das fases 0 a 3 (página pela GPU, cliques,
    rolagem, teclas e acentos, colar, `<select>`, enviar arquivo, janelinha, tela cheia), o
@@ -386,7 +409,7 @@ Legenda:
 | Diálogos JS (alert, confirm, prompt) | **Feito** | `connect_script_dialog` em `motor.rs` |
 | Permissões (câmera, microfone, localização, notificação) | **Feito** | `connect_permission_request`; o pedido de mídia em `motor_wpe::midia` |
 | Pop-ups, `window.open`, clique do meio | **Feito** | `create` com recusa e `decide-policy` em `motor.rs` |
-| Ctrl+clique (aba nova) e Shift+clique num link | **Feito** | Os eventos do mouse levam os modificadores do teclado desde a auditoria (7.1); antes iam vazios e o `decide-policy` nunca via o Ctrl |
+| Ctrl+clique (aba nova) e Shift+clique num link | **Feito** | (Antes da 7.2 nenhum clique virava `click`.) Os eventos do mouse levam os modificadores do teclado desde a auditoria (7.1); antes iam vazios e o `decide-policy` nunca via o Ctrl |
 | Menu de contexto | **Feito** | `connect_context_menu`; o menu é do glove-ui |
 | Lista do `<select>` | **Feito** | `show-option-menu`; a lista é desenhada pela Jangada |
 | Escolher arquivo para enviar | **Feito** | `run-file-chooser` + o seletor do glove-ui |
@@ -407,7 +430,7 @@ Legenda:
 | Scripts por mundo e mensagens | **Feito** | `UserContentManager` em `motor.rs` |
 | Esquema `jangada-extension://` (seguro, com CORS) | **Feito** | `register_uri_scheme` em `motor.rs` |
 | `ponte.rs` (respostas às extensões) | **Feito** | Sem `webkit6` |
-| Janelinha das extensões | **Feito** | Uma página a mais numa subsuperfície embaixo da janela, como as abas (não `xdg_popup`); conferida pela GPU com 500×375 px |
+| Janelinha das extensões | **Pronto** | Uma página a mais numa subsuperfície embaixo da janela, como as abas (não `xdg_popup`). Conferida pela GPU com 500×375 px; aberta pelo menu da peça com um clique rápido, e Opções abre a aba (7.2) |
 | `set_cors_allowlist`, `evaluate_javascript` no mundo da extensão | **Feito** | `motor.rs` |
 
 ### 4.3 Privacidade, dados e mídia
@@ -439,7 +462,7 @@ Legenda:
 | Redimensionar | **Parcial** | O quadro antigo aparece esticado até chegar o novo; não testado com a mão |
 | Cursores | **Parcial** | Só "pointer"/"text" → `Hand`/`Text`; o resto vira seta (o glove-ui não tem mais formas) |
 | Teclado | **Feito** | `Ui::raw_keys()`: keydown/keyup com keycode XKB, repetição, teclas mortas ("´" + "a" = "á"); atalhos da Jangada não chegam à página. A tecla solta leva o keysym com que desceu, e as apertadas sobem quando o teclado sai da página (7.1) |
-| Mouse e rolagem | **Feito** | Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |
+| Mouse e rolagem | **Feito** | Os botões pela numeração do WPE (1, 2, 3), e não o código do kernel: sem isso o WebKit não fazia `click` (7.2, conferido sem tela). Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |
 | IME (`zwp_text_input_v3`) | **Em aberto** | O Glove não oferece o protocolo; `GloveIme` vazio |
 | Toque | **Em aberto** | O glove-ui não trata `wl_touch` e esta máquina não tem toque |
 | Janela ativa | **Feito** | Segue o foco do compositor (`ACTIVE`) e a tela cheia |
@@ -449,7 +472,7 @@ Legenda:
 
 | Item | Estado | Observação |
 |---|---|---|
-| CPU com animação simples | **Pronto** | Release: 61 quadros/s, Jangada 3%, `WPEWebProcess` 7% |
+| CPU com animação simples | **Pronto** | Release (Intel): 61 quadros/s, Jangada 3%, `WPEWebProcess` 7%. Depuração (NVIDIA, 7.2): 60,8 quadros/s, 14% |
 | CPU com a página parada | **Pronto** | 0 tiques em 8 s (a GLib no laço do glove-ui) |
 | CPU em página real | **Parcial** | YouTube sem tela: Jangada 1%. Rolagem, 1080p e WebRTC com a tela acesa ainda não medidos |
 | Build release medido | **Pronto** | 9 min 39 s, 21 MB, sem avisos |

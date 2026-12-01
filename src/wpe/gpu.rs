@@ -62,7 +62,9 @@ pub fn nome_formato(f: u32) -> String {
     f.to_le_bytes().iter().map(|&b| if b.is_ascii_graphic() { b as char } else { '?' }).collect()
 }
 
-/// O nome de um modificador DRM (os comuns; o resto em hexadecimal).
+/// O nome de um modificador DRM: os comuns pelo nome; o resto pelo fabricante (os 8 bits
+/// de cima, `drm_fourcc.h`) e o código dele em hexadecimal ("NVIDIA:0x4fe010" é o bloco
+/// linear da NVIDIA, não um erro).
 pub fn nome_modificador(m: u64) -> String {
     match m {
         MOD_LINEAR => "LINEAR".into(),
@@ -70,7 +72,22 @@ pub fn nome_modificador(m: u64) -> String {
         0x0100_0000_0000_0001 => "INTEL_X_TILED".into(),
         0x0100_0000_0000_0002 => "INTEL_Y_TILED".into(),
         0x0100_0000_0000_0004 => "INTEL_Y_TILED_CCS".into(),
-        _ => format!("{m:#018x}"),
+        _ => {
+            let fabricante = match m >> 56 {
+                0x01 => "INTEL",
+                0x02 => "AMD",
+                0x03 => "NVIDIA",
+                0x04 => "SAMSUNG",
+                0x05 => "QCOM",
+                0x06 => "VIVANTE",
+                0x07 => "BROADCOM",
+                0x08 => "ARM",
+                0x09 => "ALLWINNER",
+                0x0a => "AMLOGIC",
+                _ => return format!("{m:#018x}"),
+            };
+            format!("{fabricante}:{:#x}", m & 0x00ff_ffff_ffff_ffff)
+        }
     }
 }
 
@@ -510,6 +527,9 @@ impl Gpu {
 
 /// Põe `wl` (o buffer `chave`) na subsuperfície e pede o aviso de quadro mostrado.
 fn mostrar(p: &mut Pagina, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, buffer: Buffer, dano: &[[i32; 4]]) {
+    if crate::plataforma::depurar_quadros() {
+        eprintln!("jangada: quadro GPU entregue {} ms", crate::plataforma::ms());
+    }
     p.superficie.attach(Some(wl), 0, 0);
     if dano.is_empty() {
         p.superficie.damage_buffer(0, 0, i32::MAX, i32::MAX);
@@ -647,6 +667,9 @@ impl Dispatch<WlCallback, (u32, u64)> for Ligacao {
             return;
         }
         let Some(p) = st.paginas.get_mut(&id) else { return };
+        if crate::plataforma::depurar_quadros() {
+            eprintln!("jangada: quadro GPU na tela {} ms", crate::plataforma::ms());
+        }
         if p.na_tela.as_ref().is_some_and(|(q, _)| *q == quadro) {
             let (_, b) = p.na_tela.take().unwrap();
             if let Some(v) = p.view.upgrade() {
@@ -665,6 +688,10 @@ mod testes {
         assert_eq!(nome_formato(fourcc(b"AR24")), "AR24");
         assert_eq!(nome_modificador(0), "LINEAR");
         assert_eq!(nome_modificador(0x0100_0000_0000_0002), "INTEL_Y_TILED");
+        // O bloco linear da NVIDIA (o que o Glove oferece na placa dela) e um da AMD.
+        assert_eq!(nome_modificador(0x0300_0000_004f_e010), "NVIDIA:0x4fe010");
+        assert_eq!(nome_modificador(0x0200_0000_0000_1234), "AMD:0x1234");
+        assert_eq!(nome_modificador(0x7f00_0000_0000_0001), "0x7f00000000000001");
     }
 
     #[test]

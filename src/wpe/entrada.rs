@@ -44,10 +44,12 @@ impl Default for Entrada {
     }
 }
 
-/// Os botões do mouse no Linux (`linux/input-event-codes.h`), como o WPE espera.
-const BTN_ESQUERDO: u32 = 0x110;
-const BTN_DIREITO: u32 = 0x111;
-const BTN_MEIO: u32 = 0x112;
+/// Os botões do mouse como o WPE os numera (`WPEEvent.h`: `WPE_BUTTON_PRIMARY`,
+/// `_MIDDLE`, `_SECONDARY`), e não os códigos do kernel (`BTN_LEFT` = 0x110…): com o código
+/// do kernel o WebKit não reconhece o botão esquerdo, e o soltar não vira `click`.
+const BTN_ESQUERDO: u32 = wpe_platform::ffi::WPE_BUTTON_PRIMARY as u32;
+const BTN_MEIO: u32 = wpe_platform::ffi::WPE_BUTTON_MIDDLE as u32;
+const BTN_DIREITO: u32 = wpe_platform::ffi::WPE_BUTTON_SECONDARY as u32;
 
 /// O modificador de um botão segurado (o esquerdo é o 1, o do meio o 2 e o direito o 3,
 /// como no WPE e no GDK).
@@ -129,19 +131,24 @@ impl Entrada {
 
         // O botão que desce já vai nos modificadores do evento; o que sobe, não (como o
         // `WPEWaylandSeat`).
-        let descer = |e: &mut Self, b: u32, n: u32| {
+        // A contagem de cliques (duplo, triplo) é a da própria `WPEView`
+        // (`wpe_view_compute_press_count`, como a plataforma Wayland do WPE): o WebKit guarda
+        // nela o clique em andamento, e sem ela o soltar fica sem clique e a página nunca
+        // recebe o evento `click` (os botões do player do YouTube, qualquer `onclick`).
+        let descer = |e: &mut Self, b: u32| {
             e.botoes |= modificador_do_botao(b);
+            let n = view.compute_press_count(x, y, b, t);
             view.event(&Event::pointer_button_new(EventType::PointerDown, view, fonte, t, teclas | e.botoes, b, x, y, n));
         };
         if dentro && ui.mouse_pressed() {
             view.focus_in();
-            descer(self, BTN_ESQUERDO, ui.click_count().max(1) as u32);
+            descer(self, BTN_ESQUERDO);
         }
         if dentro && ui.right_clicked(area) {
-            descer(self, BTN_DIREITO, 1);
+            descer(self, BTN_DIREITO);
         }
         if dentro && ui.middle_button(area) == Some(true) && !self.botoes.contains(Modifiers::POINTER_BUTTON2) {
-            descer(self, BTN_MEIO, 1);
+            descer(self, BTN_MEIO);
         }
         // Soltar vai para a página que recebeu o botão, onde quer que o mouse esteja.
         let soltos = [
@@ -379,7 +386,10 @@ mod testes {
         assert_eq!(modificador_do_botao(BTN_ESQUERDO), Modifiers::POINTER_BUTTON1);
         assert_eq!(modificador_do_botao(BTN_MEIO), Modifiers::POINTER_BUTTON2);
         assert_eq!(modificador_do_botao(BTN_DIREITO), Modifiers::POINTER_BUTTON3);
-        assert!(modificador_do_botao(0x113).is_empty());
+        assert!(modificador_do_botao(4).is_empty());
+        // A numeração do WPE, não a do kernel (0x110 era o esquerdo do kernel, e o WebKit
+        // não fazia `click` com ele).
+        assert_eq!((BTN_ESQUERDO, BTN_MEIO, BTN_DIREITO), (1, 2, 3));
     }
 
     #[test]

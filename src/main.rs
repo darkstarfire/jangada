@@ -538,6 +538,11 @@ struct Navegador {
     /// A janelinha da extensão: o botão em que ela se ancora e onde ela está agora.
     popup_ancora: Rect,
     popup_rect: Option<Rect>,
+    /// A janelinha abriu neste quadro: o clique que a abriu (no painel das extensões, que
+    /// pode apertar e soltar no mesmo quadro) não conta como clique fora dela.
+    popup_nova: bool,
+    /// O painel das extensões neste quadro (a entrada que cai nele não vai para a página).
+    painel_rect: Option<Rect>,
     /// A rolagem das Preferências (na aba Extensões) e a altura do conteúdo.
     prefs_rolagem: f32,
     prefs_altura: f32,
@@ -3249,6 +3254,7 @@ impl Navegador {
     }
 
     fn painel_extensoes(&mut self, ui: &mut Ui) {
+        self.painel_rect = None;
         let Some(peca_r) = self.ext_menu_rect.filter(|_| self.ext_painel) else {
             self.ext_painel = false;
             return;
@@ -3261,6 +3267,8 @@ impl Navegador {
         let h = 34.0 + n * LINHA + 10.0 + 30.0 + 6.0;
         let x = (peca_r.x + peca_r.w - W).max(8.0);
         let r = Rect::new(x, peca_r.y + peca_r.h + 4.0, W, h);
+        // Mesmo no quadro em que fecha: o clique que o fechou não passa para a página.
+        self.painel_rect = Some(r);
         let escuro = ui.theme.dark;
         ui.c.fill(rrect(r.x + 1.0, r.y + 3.0, r.w, r.h, 10.0), &solid(rgba(0, 0, 0, 40)));
         ui.c.fill(rrect(r.x, r.y, r.w, r.h, 10.0), &solid(if escuro { rgba(44, 44, 48, 252) } else { rgba(252, 252, 254, 252) }));
@@ -3410,6 +3418,7 @@ impl Navegador {
         let Some(view) = motor::janelinha(e, caminho) else { return };
         self.popup_ancora = ancora;
         ponte::POPUP.with(|p| *p.borrow_mut() = Some(ponte::Popup { ext: e.id.clone(), view, tamanho: None, fechar: false, focada: false, desde: Instant::now() }));
+        self.popup_nova = true;
         self.mudou = true;
         motor::redesenhar();
     }
@@ -3443,7 +3452,10 @@ impl Navegador {
         };
         let na_pagina = motor::CLIQUE_NA_PAGINA.replace(false);
         let (px, py) = ui.pointer();
-        let fora = ui.mouse_pressed() && !self.popup_rect.is_some_and(|r| r.contains((px, py))) && !self.popup_ancora.contains((px, py));
+        // O clique que a abriu neste quadro (o nome no painel, apertado e solto de uma vez)
+        // não é um clique fora dela.
+        let nova = std::mem::take(&mut self.popup_nova);
+        let fora = !nova && ui.mouse_pressed() && !self.popup_rect.is_some_and(|r| r.contains((px, py))) && !self.popup_ancora.contains((px, py));
         if fechar || na_pagina || fora || extensoes::ativa(&ext).is_none() {
             self.fechar_popup();
             return;
@@ -4188,7 +4200,9 @@ impl App for Navegador {
             let (popup, popup_rect) = (ponte::POPUP.with(|p| p.borrow().as_ref().map(|p| p.view.clone())), self.popup_rect);
             let pos = ui.pointer();
             let na_popup = popup.as_ref().zip(popup_rect).filter(|(v, r)| r.contains(pos) || motor::tem_foco(v));
-            let sobre_sugestao = self.sugestao_area.is_some_and(|r| r.contains(pos));
+            // O que a Jangada desenha por cima da página (as sugestões da barra, o painel das
+            // extensões) fica com o mouse: o clique num item não atravessa para o site.
+            let sobre_sugestao = self.sugestao_area.is_some_and(|r| r.contains(pos)) || self.painel_rect.is_some_and(|r| r.contains(pos));
             let pagina = self.aba().map(|a| a.p.clone());
             let teclado = !ui.has_focus();
             if let Some(l) = self.lugar.as_mut() {
@@ -4614,6 +4628,8 @@ fn main() -> std::process::ExitCode {
         ext_icones_de: (0, 0),
         popup_ancora: Rect::new(0.0, 0.0, 0.0, 0.0),
         popup_rect: None,
+        popup_nova: false,
+        painel_rect: None,
         prefs_rolagem: 0.0,
         prefs_altura: 0.0,
     };

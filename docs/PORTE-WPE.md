@@ -541,6 +541,11 @@ aborta em "Failed to start dbus proxy"). Resolvido nesta máquina em 1º/12: o W
 sistema foi recompilado assim e instalado, e grava `/usr/bin/bwrap` (o
 `/usr/local/bin/bwrap` de contorno não é mais usado).
 
+- Na placa NVIDIA (driver 580, labwc sem tela): o motor escolhe `XR24` com o bloco linear
+  da NVIDIA (`NVIDIA:0xcdb014`); uma animação dá 60,8 quadros/s pela GPU, todos mostrados.
+  Os cliques, o menu das extensões e a medida foram reproduzidos e conferidos assim, com um
+  mouse virtual e capturas de tela (`docs/RELATORIO-PARIDADE-WPE.md`, 7.2).
+
 ### O que ainda não foi conferido (pede a sessão Wayland com alguém olhando)
 - **A imagem na tela pelo caminho da GPU**: o Glove não tem captura de tela
   (`screencopy`), então daqui só se confere que o compositor aceita os buffers e manda

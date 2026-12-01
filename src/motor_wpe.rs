@@ -79,6 +79,8 @@ pub fn quadro_pedido() -> bool {
 /// Sobe a plataforma (de `motor::iniciar`). `gpu`: a placa de vídeo pode desenhar
 /// (Preferências e `JANGADA_NO_GPU`); `JANGADA_WPE_SHM=1` também força a CPU.
 pub fn iniciar(gpu: bool) {
+    // O relógio dos quadros no log (`JANGADA_WPE_DEBUG=2`) começa aqui.
+    let _ = crate::plataforma::ms();
     let motivo = if !gpu {
         Some("a placa de vídeo está desligada (Preferências ou JANGADA_NO_GPU)".to_string())
     } else if std::env::var_os("JANGADA_WPE_SHM").is_some() {
