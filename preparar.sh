@@ -13,8 +13,9 @@
 # e o motor em `motor` (gtk ou wpe), para as dependências.
 #
 # JANGADA_MOTOR_TIPO=wpe: o motor WPE WebKit 2.54+ com a WPE Platform API
-# (docs/PORTE-WPE.md), em vez do WebKitGTK. A compilação precisa do wpe-webkit-2.0 e do
-# wpe-platform-2.0 para desenvolvimento.
+# (docs/PORTE-WPE.md, docs/COMPILAR-WPE.md), em vez do WebKitGTK. A compilação precisa do
+# wpe-webkit-2.0 e do wpe-platform-2.0 para desenvolvimento, e vai para target/wpe (o
+# release do WebKitGTK em target/release fica como estava), a não ser com CARGO_TARGET_DIR.
 set -e
 cd "$(dirname "$0")"
 die() { echo "preparar.sh: $*" >&2; exit 1; }
@@ -37,10 +38,13 @@ esac
 [ -f ui/Cargo.toml ] || git submodule update --init --recursive
 v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 echo "==> Compilando a Jangada $v ($motor_nome)"
+# A pasta dos artefatos: CARGO_TARGET_DIR, se o build usar outra; senão target (WebKitGTK)
+# ou target/wpe (WPE).
+padrao=target
+[ "$tipo" = wpe ] && padrao=target/wpe
+alvo=${CARGO_TARGET_DIR:-$padrao}
 # shellcheck disable=SC2086
-cargo build --release $recursos
-# A pasta dos artefatos (CARGO_TARGET_DIR, se o build usar outra).
-alvo=${CARGO_TARGET_DIR:-target}
+cargo build --release $recursos --target-dir "$alvo"
 d=$alvo/release
 [ -x "$d/jangada" ] || die "a compilação não deixou o programa"
 mkdir -p "$dest"

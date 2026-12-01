@@ -21,6 +21,8 @@ O resumo:
 - **O ritmo dos quadros** segue o compositor (`WPEScreenSyncObserver`, 7.8), e não mais o
   temporizador fixo de 60 Hz do WebKit: sem tela, a 144 Hz, 149 quadros/s contra 60.
 - **Trocar de aba** mostra a aba na hora, sem a página transparente (7.9, sem tela).
+- **CI do motor WPE:** `.github/workflows/wpe.yml` compila, testa e confere a WPE Platform
+  nas distribuições; o pacote do Slackware com o motor WPE foi conferido aqui (7.11).
 - **Falta:** conferir com a mão o resto da entrada (teclas e acentos, colar, `<select>`,
   enviar arquivo, tela cheia, Ctrl+clique, arrastar, redimensionar), medir vídeo 1080p e
   WebRTC com a tela, conferir o ritmo novo no Glove com a tela acesa, e os bloqueios externos (IME e sincronização explícita no Glove, o
@@ -590,6 +592,66 @@ O que estava espalhado pelos scripts, pelo código e por este relatório virou u
 Junto, o `PORTE-WPE.md` deixou de mandar compilar o `--bin jangada-wpe`, o binário de
 teste das primeiras fases, que saiu.
 
+### 7.11 O empacotamento e o CI do motor WPE
+O que as lacunas diziam ("os workflows só com o WebKitGTK", "a compilação do motor WPE
+nunca rodada", "não conferido se as distribuições trazem a WPE Platform"), testado e
+corrigido nesta máquina. Ela não tem Docker nem Podman, então os contêineres das
+distribuições ficam para o CI.
+
+**Corrigido:**
+- **`preparar.sh`:** com `JANGADA_MOTOR_TIPO=wpe` ele compilava em `target/release`, por
+  cima do release do WebKitGTK. Agora compila em `target/wpe`, a mesma pasta do
+  `ci/medir-wpe.sh` e da documentação, a não ser com `CARGO_TARGET_DIR`.
+- **`empacotar-slackware.sh`:** a descrição do pacote do WPE pedia o `gtk4`, e dizia que o
+  motor vinha junto mesmo quando ele era o do sistema. Agora a lista e o texto seguem o
+  motor anotado e a pasta `motor` da árvore.
+- **`ci/motor-slackware.sh`:**
+  - o `unifdef` só é compilado quando não há um. Antes, o script sempre o instalava em
+    `/usr/local`, o que pede root fora do contêiner;
+  - o log do CMake fica em `PASTA/cmake.log`, com o fim dele na saída se falhar;
+  - avisa as opções que o CMake não usou;
+  - `MOTOR_SO_CONFIGURAR=1` para depois do CMake;
+  - `MOTOR_CODIGO` aceita um tarball já baixado, conferido pela mesma soma.
+
+**Testado:**
+- **A receita do motor WPE, até o fim do CMake**, com o tarball local (a soma do script
+  confere com ele):
+  - ligados `ENABLE_WPE_PLATFORM`, `USE_GBM`, `USE_LIBDRM`, `USE_GSTREAMER` e
+    `ENABLE_VIDEO`;
+  - desligados `ENABLE_WPE_LEGACY_API`, as três plataformas prontas e o bubblewrap;
+  - nenhuma opção ignorada;
+  - o WebRTC sai desligado (`ENABLE_WEB_RTC` OFF por padrão no WPE 2.54).
+  
+  A compilação inteira não coube aqui: 4 núcleos e 7 GB de memória livres, horas de
+  compilação e uns 20 GB num disco com 38 GB livres. A pasta de trabalho foi apagada pelo
+  próprio script.
+- **O pacote do Slackware com o motor WPE do sistema** (`JANGADA_MOTOR_TIPO=wpe
+  ./empacotar-slackware.sh`), extraído numa pasta à parte, sem instalar:
+  - os arquivos (`/usr/bin/jangada` → `../lib/jangada/jangada`, o `.desktop`, os 8 ícones,
+    `README.md`, `SOURCE`);
+  - o binário liga `libWPEWebKit-2.0`, `libsoup-3.0`, glib/gio/gobject e `libxkbcommon`,
+    sem nenhuma do GTK (`readelf -d`), e o `ldd` acha todas;
+  - `--version` e `--icons` rodam.
+- **Os comandos do job `rust`** rodados aqui, numa pasta à parte (`target/ci`):
+  `--locked`, `RUSTFLAGS="-D warnings"`, os testes do motor WPE e os do glove-ui.
+- **A sintaxe dos três workflows**, pelo PyYAML: os jobs que compilam fazem o checkout com
+  `submodules: recursive`.
+
+**As distribuições** (listas de arquivos dos pacotes):
+- **Trazem a WPE Platform:** o Arch (`wpewebkit` 2.54.3, com `wpe-platform-2.0.pc`) e o
+  Debian sid (`libwpewebkit-2.0-dev`).
+- **Não traz:** o Debian trixie.
+- **Sem resposta:** os sites do Ubuntu e do Fedora falharam. O job `distros` do workflow
+  novo confere as cinco imagens.
+
+**O workflow novo** (`.github/workflows/wpe.yml`, a cada push na branch):
+- `rust`: Arch; compila, testa e passa o clippy no motor WPE;
+- `distros`: a WPE Platform em cada distribuição;
+- `slackware`: só à mão; o pacote com o motor WPE compilado junto, num cache próprio, como
+  artefato.
+
+Ainda não rodou no GitHub: roda no push deste commit.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa, o que ainda não foi conferido com a mão: teclas e
    acentos, colar, `<select>`, enviar arquivo, tela cheia, e o que a 7.1 corrigiu sem tela
@@ -607,9 +669,11 @@ teste das primeiras fases, que saiu.
    endereço oficial do submódulo.
 5. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
    leitura do buffer pela GPU (EGL) no lugar do `gbm_bo_map`.
-6. Os workflows do GitHub com o motor WPE (hoje só o WebKitGTK), a compilação do
-   `ci/motor-slackware.sh` com `JANGADA_MOTOR_TIPO=wpe` rodada uma vez, e conferir se o
-   `wpewebkit` das distribuições traz a WPE Platform.
+6. O `wpe.yml` (7.11) verde no GitHub:
+   - os resultados do job `distros` para o Ubuntu e o Fedora;
+   - a compilação inteira do motor WPE pelo job manual `slackware`, que aqui só foi até o
+     CMake;
+   - decidir o WebRTC (`-DENABLE_WEB_RTC=ON`) no motor do pacote.
 
 ## 1. Estado do Git
 
@@ -653,7 +717,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `4a95113` | Os cliques dentro da janelinha das extensões (7.7) |
 | `7e278c6` | O ritmo dos quadros pelo compositor (`WPEScreenSyncObserver`) e o submódulo com `Ui::screen()` (7.8) |
 | `726af1d` | A página transparente ao trocar de aba (7.9) |
-| (o seguinte) | O guia de compilação e execução do porte (`docs/COMPILAR-WPE.md`, 7.10) |
+| `711d6af` | O guia de compilação e execução do porte (`docs/COMPILAR-WPE.md`, 7.10) |
+| (o seguinte) | O empacotamento e o CI do motor WPE (`wpe.yml`, 7.11) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -720,7 +785,8 @@ perfil temporário vazio; o script agora copia os filtros já compilados.
 - `JANGADA_MOTOR_TIPO=wpe` em `preparar.sh`, `empacotar.sh` (`.deb`),
   `empacotar-rpm.sh`, `empacotar-arch.sh`, `empacotar-slackware.sh` e
   `ci/motor-slackware.sh` (`wpewebkit-2.54.3`, `-DPORT=WPE -DENABLE_WPE_PLATFORM=ON`).
-  Os workflows do GitHub (`release.yml`, `slackware.yml`) continuam só com o WebKitGTK.
+  Os workflows dos pacotes publicados (`release.yml`, `slackware.yml`) continuam com o
+  WebKitGTK; o motor WPE tem o dele, o `wpe.yml` (7.11).
 
 ## 3. O defeito da auditoria (corrigido na Fase 0)
 
@@ -826,9 +892,10 @@ Legenda:
 | `WPEScreen` / `WPEScreenSyncObserver` | **Feito** | `src/wpe/ritmo.rs`: o vblank da placa quando o compositor diz o tamanho físico; senão, o ritmo e a fase do compositor (`Ui::screen()` e a hora do `frame`); `JANGADA_WPE_RITMO=temporizador` volta ao de 60 Hz do WebKit. Sem tela: a 144 Hz, 149 quadros/s contra 60 com o temporizador (7.8). Falta conferir no Glove com a tela acesa |
 | Sincronização explícita | **Em aberto** | O Glove não tem `wp_linux_drm_syncobj_v1`; segue a implícita do DMA-BUF |
 | `preparar.sh` e `empacotar-*.sh` | **Pronto** | `JANGADA_MOTOR_TIPO=wpe`; conferidos a árvore e o `Depends` do `.deb` |
-| `ci/motor-slackware.sh` para o WPE | **Feito** | `wpewebkit-2.54.3` com `-DPORT=WPE`; a compilação (horas) não foi rodada |
-| Workflows do GitHub | **Em aberto** | `release.yml` e `slackware.yml` só montam o WebKitGTK |
-| WPE das distribuições | **Em aberto** | Não conferido se trazem a WPE Platform |
+| `ci/motor-slackware.sh` para o WPE | **Parcial** | `wpewebkit-2.54.3` com `-DPORT=WPE`. O CMake conferido até o fim (opções aceitas, WPE Platform, GBM, libdrm). A compilação inteira fica para o job manual do `wpe.yml` (7.11) |
+| Pacote do Slackware com o motor WPE | **Pronto** (com o WPE do sistema) | O `.tgz` conferido sem instalar: o binário do WPE sem GTK, as bibliotecas achadas, `--version` e `--icons` rodando (7.11) |
+| Workflows do GitHub | **Feito** | `wpe.yml`: compilar, testar e o clippy no Arch; a WPE Platform nas distribuições; o pacote do Slackware à mão. Ainda não rodou no GitHub |
+| WPE das distribuições | **Parcial** | Com a WPE Platform: Arch e Debian sid. Sem: Debian trixie. Ubuntu e Fedora: pelo job `distros` |
 | `bwrap` do WPE do sistema | **Pronto** | Recompilado com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap` e instalado em 1º/12: a biblioteca grava `/usr/bin/bwrap` e não depende mais do `/usr/local/bin/bwrap` (que ainda existe e pode sair). O pacote Slackware da Jangada desliga o sandbox, então não precisa |
 | Submódulo no GitHub | **Parcial** | Aponta para o fork `darkstarfire/glove-ui`; falta o PR para `fabioaacarneiro/glove-ui` ou decidir pelo fork |
 

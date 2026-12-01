@@ -71,9 +71,19 @@ ninja -C build -j $(( $(nproc) / 2 ))     # metade dos núcleos (no mínimo 2)
 
 - Sem a caixa de areia (`-DENABLE_BUBBLEWRAP_SANDBOX=OFF`), porque o Slackware não tem o
   bubblewrap.
-- O script diz "umas duas horas na primeira vez". Essa compilação com
-  `JANGADA_MOTOR_TIPO=wpe` ainda não foi rodada (RELATORIO-PARIDADE-WPE.md, "O que
-  falta").
+- O script diz "umas duas horas na primeira vez" (no CI). Com o motor WPE, a configuração
+  do CMake foi rodada até o fim, nesta máquina, com o tarball conferido pela soma do script
+  (RELATORIO-PARIDADE-WPE.md, 7.11). Ficaram ligados `ENABLE_WPE_PLATFORM`, `USE_GBM`,
+  `USE_LIBDRM` e `USE_GSTREAMER`, e desligados a API antiga, as plataformas prontas e o
+  bubblewrap. O CMake não ignorou nenhuma das opções passadas. A compilação inteira não
+  coube aqui: 4 núcleos e uns 20 GB de disco. Ela roda no job manual `slackware` do
+  workflow `wpe.yml`.
+- **O WebRTC vem desligado** no WPE 2.54 (`ENABLE_WEB_RTC` OFF por padrão, e o CMake
+  desliga junto o `USE_GSTREAMER_WEBRTC`). Para tê-lo, passe `-DENABLE_WEB_RTC=ON`; ainda
+  não foi testado com a Jangada.
+- **`MOTOR_SO_CONFIGURAR=1`** para o script depois do CMake e deixa o log em
+  `PASTA/cmake.log`. **`MOTOR_CODIGO=ARQUIVO`** usa um tarball já baixado, conferido pela
+  mesma soma. O `unifdef` só é compilado quando não há um instalado.
 
 **A desta máquina** (`~/Downloads/src/wpewebkit/wpewebkit.SlackBuild`, pacote
 `wpewebkit-2.54.3-x86_64-1_SBo`): o WPE do sistema, em `/usr`, usado em todos os testes
@@ -195,8 +205,8 @@ ninja -C build -j4          # NUMJOBS, padrão -j4
   - compila com `--no-default-features --features motor-wpe`;
   - monta a árvore e anota `wpe` no arquivo `motor` da pasta.
   
-  Ele compila em `target/release` (ou no `CARGO_TARGET_DIR`), por cima do release do GTK.
-  Para mantê-los à parte, use `CARGO_TARGET_DIR=target/wpe`.
+  Ele compila em `target/wpe` (ou no `CARGO_TARGET_DIR`), sem tocar no release do GTK
+  em `target/release`.
 - **`JANGADA_MOTOR=PASTA`**: o motor compilado à parte, que vai junto no pacote em
   `/usr/lib/jangada/motor`. É o caso do Slackware, que não tem o motor.
 - **`empacotar.sh`** (`.deb`, depende de `libwpewebkit-2.0-1 (>= 2.54)`),
@@ -208,10 +218,41 @@ ninja -C build -j4          # NUMJOBS, padrão -j4
   3. compila a Jangada contra a pasta do motor (`PKG_CONFIG_PATH`,
      `PKG_CONFIG_SYSROOT_DIR`, `RUSTFLAGS` com `-rpath /usr/lib/jangada/motor/lib`);
   4. confere com `ldd` se os processos `WPE*Process` acham todas as bibliotecas.
-- **Ainda não conferido:**
-  - se os pacotes `wpewebkit` das distribuições trazem a WPE Platform (sem ela, falta o
-    `wpe-platform-2.0`);
-  - os workflows do GitHub, que só montam o GTK.
+- **Conferido aqui** (7.11): `JANGADA_MOTOR_TIPO=wpe ./empacotar-slackware.sh` com o WPE
+  do sistema.
+  - O `.tgz` tem o binário do WPE, que liga só `libWPEWebKit-2.0` e nenhuma biblioteca do
+    GTK, e o `ldd` acha tudo.
+  - Ele tem também o `.desktop`, os 8 ícones, o `README` e o `SOURCE`, que diz "motor WPE
+    WebKit do sistema".
+  - O binário extraído roda `--version` e `--icons`.
+  - A descrição diz se o motor vem junto ou é o do sistema.
+- **As distribuições:**
+  - **Trazem a WPE Platform:** o Arch (`wpewebkit` 2.54.3) e o Debian sid
+    (`libwpewebkit-2.0-dev`). Conferido nas listas de arquivos dos pacotes.
+  - **Não traz:** o Debian trixie. O `.deb` com o motor WPE (que pede
+    `libwpewebkit-2.0-1 (>= 2.54)`) não serve nele.
+  - **Ubuntu e Fedora:** o job `distros` do `wpe.yml` responde na próxima rodada.
+
+### 2.5 O CI (`.github/workflows/wpe.yml`)
+
+O workflow do motor WPE roda a cada push e pull request na branch `jangada-WPEWebKit`, ou
+à mão:
+- **`rust`** (contêiner Arch, com o submódulo):
+  - confere o `wpe-webkit-2.0 >= 2.54` e o `wpe-platform-2.0`;
+  - compila e testa com `--no-default-features --features motor-wpe`, com `--locked` e
+    `RUSTFLAGS="-D warnings"`;
+  - testa o glove-ui sem GTK;
+  - roda o clippy, só informando o número de avisos.
+- **`distros`** (Arch, Debian sid e trixie, Ubuntu, Fedora 44): instala o pacote de
+  desenvolvimento do WPE e diz se ele traz a WPE Platform. Só informa: uma distribuição sem
+  ela não derruba o workflow.
+- **`slackware`** (só à mão, com a opção marcada):
+  - o pacote do Slackware com o motor WPE compilado junto (`ci/slackware.sh` com
+    `JANGADA_MOTOR_TIPO=wpe`);
+  - um cache do motor separado do do WebKitGTK;
+  - o pacote vai como artefato, não para a release.
+
+Os pacotes publicados (`release.yml`, `slackware.yml`) continuam com o WebKitGTK.
 
 ### 2.4 Medir
 
@@ -291,6 +332,8 @@ num compositor sem tela sem tomar o `wayland-0`.
 |---|---|---|
 | `JANGADA_MOTOR_TIPO` | `preparar.sh`, `ci/motor-slackware.sh`, `ci/slackware.sh` | `gtk` (padrão) ou `wpe`. |
 | `JANGADA_MOTOR` | `preparar.sh` | A pasta do motor compilado à parte, que vai junto no pacote. |
+| `MOTOR_SO_CONFIGURAR` | `ci/motor-slackware.sh` | Para depois do CMake (confere as opções e as dependências em minutos). |
+| `MOTOR_CODIGO` | `ci/motor-slackware.sh` | O código do motor já baixado (conferido pela soma do script). |
 | `CARGO_TARGET_DIR` | `preparar.sh`, cargo | Onde o cargo põe os binários. |
 | `PKG_CONFIG_PATH`, `PKG_CONFIG_SYSROOT_DIR`, `RUSTFLAGS` | `ci/slackware.sh` | Compilar contra um motor fora do sistema. |
 | `SYSTEM_DEPS_*` | `system-deps` | Pular o `pkg-config` num `cargo check` (seção 2.1). |

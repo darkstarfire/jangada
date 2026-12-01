@@ -11,7 +11,11 @@
 #
 # JANGADA_MOTOR_TIPO=wpe: o WPE WebKit (wpewebkit.org) com a WPE Platform API e sem as
 # plataformas prontas dele (a plataforma é a da Jangada) nem a API antiga (libwpe), em vez
-# do WebKitGTK (docs/PORTE-WPE.md).
+# do WebKitGTK (docs/PORTE-WPE.md, docs/COMPILAR-WPE.md).
+#
+# MOTOR_SO_CONFIGURAR=1: para depois do CMake (confere as opções e as dependências em
+# minutos, sem as horas da compilação) e deixa o log dele em PASTA/cmake.log.
+# MOTOR_CODIGO=ARQUIVO: o código do motor já baixado (conferido pela mesma soma).
 set -e
 cd "$(dirname "$0")/.."
 destino=${1:?uso: sh ci/motor-slackware.sh PASTA}
@@ -58,15 +62,23 @@ mkdir -p "$destino"
 trab=$(mktemp -d)
 trap 'rm -rf "$trab"' EXIT
 cd "$trab"
-# O unifdef (a compilação do WebKit precisa; o Slackware não tem).
+# O unifdef (a compilação do WebKit precisa; o Slackware não tem). Já instalado, fica o
+# que há (instalar em /usr/local pede root fora do contêiner).
+if ! command -v unifdef >/dev/null 2>&1; then
 baixar "unifdef-$UNIFDEF.tar.xz" "$UNIFDEF_SHA256" \
     "https://dotat.at/prog/unifdef/unifdef-$UNIFDEF.tar.xz" \
     "https://sources.voidlinux.org/unifdef-$UNIFDEF/unifdef-$UNIFDEF.tar.xz"
 tar xf "unifdef-$UNIFDEF.tar.xz"
 # C17: no C23 (o GCC do -current), `constexpr` virou palavra reservada e o unifdef a usa como nome.
 make -s -C "unifdef-$UNIFDEF" CFLAGS="-O2 -std=gnu17" prefix=/usr/local install >/dev/null
+fi
 # O código do motor (a soma é a publicada no site dele, no .sums da versão).
-baixar "$pacote-$WEBKIT.tar.xz" "$soma" "$site/$pacote-$WEBKIT.tar.xz"
+if [ -n "$MOTOR_CODIGO" ]; then
+    cp "$MOTOR_CODIGO" "$pacote-$WEBKIT.tar.xz"
+    echo "$soma  $pacote-$WEBKIT.tar.xz" | sha256sum -c -
+else
+    baixar "$pacote-$WEBKIT.tar.xz" "$soma" "$site/$pacote-$WEBKIT.tar.xz"
+fi
 tar xf "$pacote-$WEBKIT.tar.xz"
 cd "$pacote-$WEBKIT"
 # A parte do porte: o GTK 4 ou a WPE Platform (sem as plataformas prontas do WPE nem a API
@@ -85,7 +97,18 @@ cmake -S . -B build -GNinja \
     -DCMAKE_INSTALL_PREFIX=/usr/lib/jangada/motor -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_LIBEXECDIR=libexec \
     -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF -DENABLE_MINIBROWSER=OFF -DENABLE_WEBDRIVER=OFF \
     -DENABLE_BUBBLEWRAP_SANDBOX=OFF -DENABLE_GAMEPAD=OFF -DENABLE_SPEECH_SYNTHESIS=OFF -DENABLE_JOURNALD_LOG=OFF \
-    -DUSE_LIBBACKTRACE=OFF -DUSE_SYSPROF_CAPTURE=OFF -DUSE_AVIF=OFF
+    -DUSE_LIBBACKTRACE=OFF -DUSE_SYSPROF_CAPTURE=OFF -DUSE_AVIF=OFF \
+    >"$destino/cmake.log" 2>&1 || { tail -60 "$destino/cmake.log"; echo "motor-slackware.sh: o CMake do motor falhou (log em $destino/cmake.log)" >&2; exit 1; }
+# Uma opção que o CMake não conhece (escrita errada, ou que não existe neste porte) passa
+# calada: o aviso dele vai para a saída.
+if grep -q "Manually-specified variables were not used" "$destino/cmake.log"; then
+    echo "AVISO: opções que o CMake do motor não usou:"
+    sed -n '/Manually-specified variables were not used/,/^$/p' "$destino/cmake.log" | sed -n '2,$p' | grep -v '^$'
+fi
+if [ -n "$MOTOR_SO_CONFIGURAR" ]; then
+    echo "==> CMake do $nome $WEBKIT pronto (MOTOR_SO_CONFIGURAR; log em $destino/cmake.log)"
+    exit 0
+fi
 # Metade dos núcleos (a ligação das bibliotecas grandes pede muita memória).
 n=$(( $(nproc) / 2 ))
 [ "$n" -ge 2 ] || n=2
