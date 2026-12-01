@@ -29,9 +29,10 @@ jobs:
     timeout-minutes: 90
     container: archlinux:latest
     steps:
+      # (O clang: o xkbcommon-sys gera os bindings com o bindgen, que precisa da libclang.)
       - name: Dependências (o WPE WebKit com a WPE Platform, o Rust com o clippy)
         run: |
-          pacman -Syu --noconfirm --needed base-devel rust pkgconf git fontconfig ttf-dejavu \
+          pacman -Syu --noconfirm --needed base-devel rust clang pkgconf git fontconfig ttf-dejavu \
             libxkbcommon systemd-libs wpewebkit libsoup3 glib2 wayland
           pkg-config --modversion wpe-webkit-2.0 wpe-platform-2.0
           pkg-config --exists 'wpe-webkit-2.0 >= 2.54' wpe-platform-2.0
@@ -68,21 +69,33 @@ jobs:
         include:
           - imagem: archlinux:latest
             instalar: pacman -Syu --noconfirm --needed pkgconf wpewebkit
+            procurar: pacman -Ss wpewebkit
           - imagem: debian:sid
-            instalar: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libwpewebkit-2.0-dev
+            instalar: DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libwpewebkit-2.0-dev
+            procurar: apt-cache search wpewebkit
           - imagem: debian:trixie
-            instalar: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libwpewebkit-2.0-dev
+            instalar: DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libwpewebkit-2.0-dev
+            procurar: apt-cache search wpewebkit
           - imagem: ubuntu:latest
-            instalar: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libwpewebkit-2.0-dev
+            instalar: DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libwpewebkit-2.0-dev
+            procurar: apt-cache search wpewebkit
           - imagem: fedora:44
             instalar: dnf install -y --setopt=install_weak_deps=False pkgconf-pkg-config wpewebkit-devel
+            procurar: dnf search wpewebkit
     container: ${{ matrix.imagem }}
     steps:
+      # Uma distribuição sem o pacote é uma resposta, não um erro: o passo avisa e segue.
       - name: O pacote de desenvolvimento do WPE
-        run: ${{ matrix.instalar }}
+        run: |
+          if command -v apt-get >/dev/null; then apt-get update >/dev/null; fi
+          if ! ${{ matrix.instalar }}; then
+            echo "::warning::${{ matrix.imagem }}: sem o pacote de desenvolvimento do WPE WebKit (o que ela tem:)"
+            ${{ matrix.procurar }} || true
+          fi
 
       - name: A WPE Platform (wpe-platform-2.0)
         run: |
+          command -v pkg-config >/dev/null || { echo "::warning::${{ matrix.imagem }}: sem o pkg-config (o pacote do WPE não instalou)"; exit 0; }
           echo "wpe-webkit-2.0: $(pkg-config --modversion wpe-webkit-2.0 || echo ausente)"
           if pkg-config --exists wpe-platform-2.0; then
             echo "::notice::${{ matrix.imagem }}: wpe-platform-2.0 $(pkg-config --modversion wpe-platform-2.0) (a Jangada compila com o motor WPE)"
