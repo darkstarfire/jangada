@@ -781,10 +781,11 @@ impl Dispatch<WlBuffer, OnceLock<(u32, u64)>> for Ligacao {
 
 impl Dispatch<WlCallback, (u32, u64)> for Ligacao {
     fn event(st: &mut Self, _: &WlCallback, ev: wl_callback::Event, &(id, quadro): &(u32, u64), _: &Connection, _: &QueueHandle<Self>) {
-        if !matches!(ev, wl_callback::Event::Done { .. }) {
-            return;
-        }
+        let wl_callback::Event::Done { callback_data: ms } = ev else { return };
         let Some(p) = st.paginas.get_mut(&id) else { return };
+        // A fase dos tiques do ritmo dos quadros (`ritmo.rs`): a hora em que o compositor
+        // mostrou o quadro.
+        crate::ritmo::compositor_mostrou(ms);
         if crate::plataforma::depurar_quadros() {
             eprintln!("jangada: quadro GPU na tela {} ms", crate::plataforma::ms());
         }

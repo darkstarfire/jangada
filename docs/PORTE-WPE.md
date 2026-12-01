@@ -254,7 +254,10 @@ Cuidados encontrados lendo as crates:
   respondem juntas: a placa e os formatos do compositor (caminho da GPU, 3.4) ou nenhum
   dos dois (o motor desenha em `BufferSHM`).
 - `DisplayImpl` desliga `get_egl_display`, `get_keymap`, `get_screen`: sem tela
-  declarada o motor usa 60 Hz; sem keymap, só o `keyval` dos eventos vale.
+  declarada o motor usa 60 Hz; sem keymap, só o `keyval` dos eventos vale. A Jangada põe
+  a tela pelo `class_init` (`get_n_screens`/`get_screen` na display, `get_screen` na
+  janela) e o observador do vblank dela (`src/wpe/ritmo.rs`; RELATORIO-PARIDADE-WPE.md,
+  7.8): a crate também não traz a subclasse de `Screen` nem de `ScreenSyncObserver`.
 - Sem `WPEToplevel` a página carrega mas **nunca desenha** (o WebKit só pinta o que está
   `IsInWindow`). O `WPEToplevel` não é abstrato: `Toplevel::builder().display(..)`
   basta, e é por ele que vai a escala (`scale_changed`) e o estado ativo (`state_changed`).
@@ -479,6 +482,13 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
   mostrado; o ritmo (quadros/s a cada 2 s enquanto a página anima, com o maior intervalo
   entre dois quadros; mais de meio segundo sem quadro é a página parada, e a conta
   recomeça, em vez de aparecer como "1 quadros/s").
+- **Ritmo dos quadros** (`src/wpe/ritmo.rs`, RELATORIO-PARIDADE-WPE.md 7.8): a tela do
+  motor (`GloveScreen`) com os Hz que o compositor anuncia para a saída da janela
+  (`Ui::screen()`). O observador do vblank é o da placa quando o compositor diz o tamanho
+  físico; senão, a thread `jangada-ritmo`, na fase da hora dos `frame` da página.
+  `JANGADA_WPE_RITMO=temporizador` volta ao temporizador de 60 Hz do WebKit, e
+  `JANGADA_WPE_RITMO=compositor` pula o vblank da placa. O log diz o nível, a tela e
+  quando o observador liga e desliga (e os tiques/s com `JANGADA_WPE_DEBUG=2`).
 
 ### 3.5 A janela do motor aceita todas as páginas (o erro "GBM 400x300")
 

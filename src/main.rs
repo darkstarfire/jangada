@@ -39,6 +39,9 @@ mod pdf;
 #[cfg(feature = "motor-wpe")]
 #[path = "wpe/plataforma.rs"]
 mod plataforma;
+#[cfg(feature = "motor-wpe")]
+#[path = "wpe/ritmo.rs"]
+mod ritmo;
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};

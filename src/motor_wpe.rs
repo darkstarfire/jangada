@@ -644,6 +644,11 @@ impl Lugar {
             }
         }
         let Some(v) = view.wpe_view() else { return };
+        // A tela em que a janela está, com os Hz que o compositor anuncia: o ritmo dos
+        // quadros do motor (`ritmo.rs`).
+        if let Some(t) = ui.screen() {
+            DISPLAY.with(|d| d.tela().atualizar(&t));
+        }
         let (mx, my) = ui.pointer();
         if area.contains((mx, my)) {
             if let Some(p) = pagina {

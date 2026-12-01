@@ -53,7 +53,8 @@ mod imp {
         /// refeitos quando o recuo troca os formatos (a `WPEDisplay` guarda os dela para
         /// sempre na primeira consulta).
         pub atuais: RefCell<Option<BufferFormats>>,
-
+        /// A tela da janela (a única), para o ritmo dos quadros (`ritmo.rs`).
+        pub tela: crate::ritmo::GloveScreen,
     }
 
     #[glib::object_subclass]
@@ -76,7 +77,37 @@ mod imp {
                 k.get_drm_device = Some(placa);
                 k.get_preferred_buffer_formats = Some(formatos);
                 k.get_clipboard = Some(area_de_transferencia);
+                k.get_n_screens = Some(quantas_telas);
+                k.get_screen = Some(tela_da_display);
             }
+        }
+    }
+
+    /// `WPEDisplayClass::get_n_screens`: uma tela, a da janela do glove-ui.
+    unsafe extern "C" fn quantas_telas(_: *mut wpe_platform::ffi::WPEDisplay) -> std::ffi::c_uint {
+        1
+    }
+
+    /// `WPEDisplayClass::get_screen` (transfer none: a display fica com ela).
+    unsafe extern "C" fn tela_da_display(display: *mut wpe_platform::ffi::WPEDisplay, i: std::ffi::c_uint) -> *mut wpe_platform::ffi::WPEScreen {
+        // SAFETY: como em `placa`.
+        let d: Borrowed<wpe_platform::Display> = unsafe { from_glib_borrow(display) };
+        match d.downcast_ref::<super::GloveDisplay>() {
+            Some(g) if i == 0 => g.imp().tela.upcast_ref::<wpe_platform::Screen>().to_glib_none().0,
+            _ => std::ptr::null_mut(),
+        }
+    }
+
+    /// `WPEToplevelClass::get_screen` (transfer none): a tela da display. É dela que o motor
+    /// tira o observador do vblank (o ritmo dos quadros); sem tela, ele usava o temporizador
+    /// fixo de 60 Hz.
+    unsafe extern "C" fn tela_da_janela(toplevel: *mut wpe_platform::ffi::WPEToplevel) -> *mut wpe_platform::ffi::WPEScreen {
+        // SAFETY: o motor só chama isto com a própria `GloveToplevel`.
+        let t: Borrowed<wpe_platform::Toplevel> = unsafe { from_glib_borrow(toplevel) };
+        let Some(d) = wpe_platform::ToplevelExt::display(&*t) else { return std::ptr::null_mut() };
+        match d.downcast_ref::<super::GloveDisplay>() {
+            Some(g) => g.imp().tela.upcast_ref::<wpe_platform::Screen>().to_glib_none().0,
+            None => std::ptr::null_mut(),
         }
     }
 
@@ -245,6 +276,7 @@ mod imp {
             unsafe {
                 let k = &mut *(klass as *mut Self::Class as *mut wpe_platform::ffi::WPEToplevelClass);
                 k.get_preferred_buffer_formats = Some(formatos_da_janela);
+                k.get_screen = Some(tela_da_janela);
             }
         }
     }
@@ -340,6 +372,11 @@ impl GloveDisplay {
         drop(gpu);
         self.imp().atuais.borrow_mut().take();
         true
+    }
+
+    /// A tela da janela, para o motor (o ritmo dos quadros).
+    pub fn tela(&self) -> &crate::ritmo::GloveScreen {
+        &self.imp().tela
     }
 
     /// Os formatos oferecidos ao motor agora.

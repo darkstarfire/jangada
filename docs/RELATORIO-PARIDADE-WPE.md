@@ -17,9 +17,11 @@ O resumo:
   o WebKitGTK). Conferidos sem tela (compositor headless, mouse virtual): os cliques no
   player do YouTube, copiar num iframe
   de outro site, o PDF de página longa e o recuo do buffer recusado.
+- **O ritmo dos quadros** segue o compositor (`WPEScreenSyncObserver`, 7.8), e não mais o
+  temporizador fixo de 60 Hz do WebKit: sem tela, a 144 Hz, 149 quadros/s contra 60.
 - **Falta:** conferir com a mão o resto da entrada (teclas e acentos, colar, `<select>`,
   enviar arquivo, tela cheia, Ctrl+clique, arrastar, redimensionar), medir vídeo 1080p e
-  WebRTC com a tela, e os bloqueios externos (IME e sincronização explícita no Glove, o
+  WebRTC com a tela, conferir o ritmo novo no Glove com a tela acesa, e os bloqueios externos (IME e sincronização explícita no Glove, o
   inspetor com o sandbox). A lista inteira está em "O que falta para trocar o motor
   padrão".
 - **O motor padrão continua o WebKitGTK.** O WPE é opção de build
@@ -152,7 +154,7 @@ passou a rodar no WPE.
 - `WPEScreen`: a tela daqui é 1920×1080 a 59,999 Hz; sem tela declarada o WebKit usa o
   temporizador de 60 Hz, a mesma taxa. O ganho de verdade seria um `WPEScreenSyncObserver`
   no ritmo do `frame` do compositor (sem ele, o `WPEScreen` só repetiria os 60 Hz): fica
-  para depois.
+  para depois. (Feito na 7.8.)
 - Sincronização explícita: o Glove não tem `wp_linux_drm_syncobj_v1` nem
   `zwp_linux_explicit_synchronization_v1` (`wayland-info`); a implícita do DMA-BUF segue.
   **Bloqueio externo.**
@@ -422,6 +424,86 @@ caixa do Blur marca e desmarca com a janelinha aberta, o botão do uBlockTube al
 ligar e desligar, a janelinha aberta pelo painel da peça também recebe o clique, e um
 clique na página continua fechando a janelinha.
 
+### 7.8 O ritmo dos quadros pelo compositor (`WPEScreenSyncObserver`)
+**Antes:** a janela do motor não dava tela (`wpe_toplevel_get_screen` vazio), então o
+WebKit desenhava a página (`requestAnimationFrame`, animações, rolagem) num temporizador
+fixo de 60 Hz (`DisplayVBlankMonitorTimer`), fora do ritmo e da fase da tela. Numa tela de
+144 Hz a página ficava em 60 quadros/s.
+
+**O que a API do WPE 2.54.3 oferece** (conferido nos cabeçalhos, nos símbolos da
+`libWPEWebKit-2.0` e no código do WebKit 2.54.3):
+- `WPEScreen` é abstrata. O motor pede a tela à janela (`get_screen` da `WPEToplevel`),
+  e a lista de telas à display (`get_n_screens`/`get_screen`, que o `ScreenManager` do
+  WebKit lê da display primária).
+- O observador vem de `get_sync_observer` da tela. A `WPEScreen` do WPE já traz um, o do
+  vblank da placa (`WPEScreenSyncObserverDRM`, com `drmWaitVBlank` numa thread), mas só
+  quando acha a saída da placa pelo tamanho físico da tela.
+- `WPEScreenSyncObserver` é derivável: a subclasse implementa `start`/`stop` e chama o
+  `sync` da base de qualquer thread a cada vblank. O `DisplayVBlankMonitorWPE` do WebKit
+  põe nele um callback (`add_callback`) enquanto a página anima, e o tira quando ela para.
+  Sem observador, ele avisa ("falling back to timer") e usa o temporizador.
+- A crate `wpe-platform` 2.54.3 tem `Screen` e `ScreenSyncObserver`, mas não a subclasse
+  delas. A Jangada liga as vfuncs pelo `class_init`, como já fazia com a display e a
+  janela do motor.
+
+**O que a Jangada faz agora** (`src/wpe/ritmo.rs`):
+- A `GloveDisplay` tem uma tela (`GloveScreen`), e a janela do motor a dá às páginas.
+- A tela recebe do glove-ui o que o compositor anuncia para a saída onde a janela está:
+  posição, tamanho, milímetros, escala e Hz do modo atual (`Ui::screen()`, novo no
+  glove-ui).
+- O observador é escolhido em três níveis:
+  1. **O vblank da placa:** o da `WPEScreen` do WPE, quando o compositor diz o tamanho
+     físico da tela.
+  2. **O do compositor:** um `GloveSyncObserver` que, numa thread (`jangada-ritmo`), avisa
+     o motor na frequência anunciada. A fase vem dos quadros que o compositor mostra: a
+     hora de cada `frame` da subsuperfície da página, passada para o relógio da Jangada
+     pela menor diferença vista entre os dois relógios. A cada tique a correção é no
+     máximo 1/8 de período, e nunca há rajada depois de um atraso.
+  3. **O temporizador do WebKit:** sem observador, com `JANGADA_WPE_RITMO=temporizador`.
+- A thread sai no `dispose` do observador, que espera por ela. O `stop` só a põe para
+  esperar o próximo `start`.
+- `JANGADA_WPE_DEBUG=1` mostra a tela do motor, o nível escolhido e quando o observador
+  liga e desliga; `=2` mostra também os tiques por segundo.
+
+**Por que o nível 2 aqui:** o Glove aninhado no X11 anuncia 60 Hz e 0×0 mm (ele não sabe a
+tela de verdade), e não tem `wp_presentation`. O vblank da placa também não serve nesta
+máquina: um programa de teste com `drmWaitVBlank` no `/dev/dri/card0` falhou nos dois
+CRTCs, porque a NVIDIA não deixa esperar o vblank sem ser a dona da tela (que é o X).
+
+**Medido** (build de depuração, e o release nas duas últimas linhas; a página com um `requestAnimationFrame` que move um
+quadrado, labwc sem tela com o modo mudado pelo `zwlr_output_manager_v1`; o Glove estava
+com a tela travada e o monitor apagado, e aí ele só devolve o `frame` de 2 em 2 s):
+
+| Saída do compositor | Ritmo | Quadros entregues/s | Mostrados/s | Tiques/s |
+|---|---|---|---|---|
+| 144 Hz | observador do compositor | 149,5 | 149,2 | 152–155 |
+| 144 Hz | temporizador do WebKit (`JANGADA_WPE_RITMO=temporizador`) | 59,8 | 60,0 | |
+| 60 Hz | observador do compositor | 57,5 | 57,5 | 60–61 |
+| 144 Hz, release | observador do compositor | 137,8 | 137,5 | 150–154 |
+| 144 Hz, release | temporizador do WebKit | 58,2 | 58,2 | |
+
+O labwc sem tela mostrou mais quadros do que os 144 Hz anunciados, então o ritmo real
+dele é mais alto. O observador acompanha a fase dele até o limite de 1/8 de período por
+tique (até 164 tiques/s a 144 Hz). Pelo caminho, duas tentativas não serviram:
+- Encaixar o tique de uma vez no ponto da grade: dava 66 a 71 tiques/s a 60 Hz, porque o
+  `frame` do próprio tique puxava o próximo para mais cedo.
+- Usar a hora em que a Jangada recebe o `frame`, e não a hora que vem nele: dava 160
+  tiques/s e só 80 quadros/s a 144 Hz, porque o atraso do laço da janela tremia a fase.
+
+No Glove de verdade, com a tela acesa e antes dessas duas correções, o observador já
+estava ativo a 60 Hz (o que o Glove anuncia), com 611 quadros entregues e 610 mostrados em
+10 s. A versão final ainda não foi conferida lá, porque a tela travou.
+
+Testes (`ritmo::testes`):
+- o período pela frequência;
+- a fase pela hora do compositor;
+- os tiques na grade, com uma simulação de 3 s e atraso variável;
+- a escolha do nível e o recuo;
+- o observador de verdade ligando, avisando, parando e saindo;
+- a tela atualizada pelo `Ui::screen()` com o mesmo observador nas consultas seguintes.
+
+No glove-ui, `tela_pelo_modo_atual`.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa, o que ainda não foi conferido com a mão: teclas e
    acentos, colar, `<select>`, enviar arquivo, tela cheia, e o que a 7.1 corrigiu sem tela
@@ -429,12 +511,12 @@ clique na página continua fechando a janelinha.
    do touchpad, teclas que não ficam presas, soltar e colar arquivo com a página parada,
    redimensionar sem piscar); `ci/medir-wpe.sh` com vídeo 1080p e WebRTC. Já conferidos:
    a página pela GPU, o clique esquerdo, o botão direito e o menu de contexto, a barra de
-   menus, a rolagem rápida e os cliques na janelinha das extensões (7.3, 7.5, 7.6, 7.7); a janelinha e os cliques no player, sem tela
-   (7.2).
+   menus, a rolagem rápida e os cliques na janelinha das extensões (7.3, 7.5, 7.6, 7.7);
+   a janelinha e os cliques no player, sem tela (7.2).
 2. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
-3. Um `WPEScreenSyncObserver` no ritmo do compositor; a sincronização explícita quando o
-   Glove tiver o protocolo.
+3. O ritmo dos quadros conferido no Glove de verdade com a tela acesa (7.8) e numa tela
+   de mais de 60 Hz; a sincronização explícita quando o Glove tiver o protocolo.
 4. O PR do glove-ui (`jangada/wpe-dmabuf`) para o repositório de origem, ou o fork como
    endereço oficial do submódulo.
 5. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
@@ -449,7 +531,7 @@ clique na página continua fechando a janelinha.
 |---|---|
 | Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 30 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
-| glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `da7bcde`, o que o submódulo aponta: 5 commits sobre o 0.2.84. `6608a3a` (`Ui::wayland()`, `App::events_dispatched`), `356976c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `5f36a20` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `625098c` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `da7bcde` (`glove_menu_socket()`) |
+| glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `118f92f`, o que o submódulo aponta: 6 commits sobre o 0.2.84. `6608a3a` (`Ui::wayland()`, `App::events_dispatched`), `356976c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `5f36a20` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `625098c` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `da7bcde` (`glove_menu_socket()`), `118f92f` (`Ui::screen()`) |
 
 Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 
@@ -482,7 +564,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `b44b2df` | A rolagem nos comentários do YouTube medida e o aviso de página sem resposta (7.6) |
 | `dcfca95` | A branch passa a se chamar `jangada-WPEWebKit` |
 | `816fa6c` | Este relatório atualizado com os testes com a tela |
-| (o seguinte) | Os cliques dentro da janelinha das extensões (7.7) |
+| `4a95113` | Os cliques dentro da janelinha das extensões (7.7) |
+| (o seguinte) | O ritmo dos quadros pelo compositor (`WPEScreenSyncObserver`) e o submódulo com `Ui::screen()` (7.8) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -652,7 +735,7 @@ Legenda:
 | CPU com a página parada | **Pronto** | 0 tiques em 8 s (a GLib no laço do glove-ui) |
 | CPU em página real | **Parcial** | YouTube sem tela: Jangada 1%. Rolagem rápida nos comentários (7.6): o processo da página com 122–125% de CPU e ~1 GB em release, contra 141–150% e 1,5–1,7 GB no WebKitGTK. 1080p e WebRTC com a tela acesa ainda não medidos |
 | Build release medido | **Pronto** | 9 min 39 s, 21 MB, sem avisos |
-| `WPEScreen` / `WPEScreenSyncObserver` | **Em aberto** | Sem ele o WebKit usa o temporizador de 60 Hz (a tela daqui é 59,999 Hz) |
+| `WPEScreen` / `WPEScreenSyncObserver` | **Feito** | `src/wpe/ritmo.rs`: o vblank da placa quando o compositor diz o tamanho físico; senão, o ritmo e a fase do compositor (`Ui::screen()` e a hora do `frame`); `JANGADA_WPE_RITMO=temporizador` volta ao de 60 Hz do WebKit. Sem tela: a 144 Hz, 149 quadros/s contra 60 com o temporizador (7.8). Falta conferir no Glove com a tela acesa |
 | Sincronização explícita | **Em aberto** | O Glove não tem `wp_linux_drm_syncobj_v1`; segue a implícita do DMA-BUF |
 | `preparar.sh` e `empacotar-*.sh` | **Pronto** | `JANGADA_MOTOR_TIPO=wpe`; conferidos a árvore e o `Depends` do `.deb` |
 | `ci/motor-slackware.sh` para o WPE | **Feito** | `wpewebkit-2.54.3` com `-DPORT=WPE`; a compilação (horas) não foi rodada |
