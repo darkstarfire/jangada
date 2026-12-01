@@ -268,7 +268,7 @@ quadro novo (`JANGADA_WPE_DEBUG=2`), e o script diz de onde vem a conta ("pelo
 compositor" na GPU, "desenhados pela janela" no SHM). Medido sem tela: animação SHM com 50
 entregues e 50 desenhados.
 
-**Menu de contexto nos sites (em investigação).** Comprovado até aqui:
+**Menu de contexto nos sites.** Comprovado:
 - Sem tela (labwc, mouse virtual, um Glove falso no `GLOVE_MENU_SOCKET`): o clique direito
   chega à página como `WPE_BUTTON_SECONDARY`, o motor emite `context-menu` (com o link,
   a imagem, a seleção), a Jangada manda `CTX … CTXEND` com os itens certos, com o clique
@@ -276,12 +276,22 @@ entregues e 50 desenhados.
   ação (conferido: Abrir Link em Nova Aba abre a aba).
 - No Glove de verdade: o compositor desenha o menu quando recebe o `CTX` daquela janela
   (mandado à mão pelo socket de menus, com o PID da Jangada).
-- No Glove de verdade, o clique direito da pessoa não gerou `CTX`. Ainda não se sabe em
-  que etapa para: não há mouse virtual no Glove para repetir sem alguém.
+- No Glove de verdade, com entrada real (o Glove aninhado no X11, cliques pelo XTEST só
+  na janela dele) e o binário de depois da 7.2: o clique direito num link da página de
+  teste e no "Home" do YouTube abre o menu do Glove com os itens certos, de novo no
+  segundo clique, e "Abrir Link em Nova Aba" (`ACT ctx-link-aba`) abre a aba. O teste
+  em que o menu não apareceu não se repetiu; a causa dele não ficou provada.
+- **Defeito achado e corrigido:** com o menu aberto, o Glove fica com o soltar do botão
+  direito, e a página nunca o recebia: os eventos seguintes chegavam com o direito
+  apertado (`buttons` 2, e 3 num clique esquerdo). Agora, quando o menu vai para o Glove,
+  a Jangada tira o direito dos botões segurados (`Entrada::esquecer_direito`). Conferido
+  no Glove: depois do menu, o clique esquerdo chega com `buttons` 1 e vira `click`.
+- Do lado do Glove (anotado, não corrigido aqui): um menu de contexto pedido por um app
+  continua aberto depois de o app fechar.
 
-Para fechar: com `JANGADA_WPE_DEBUG=1`, cada etapa vai para o terminal ("botão direito
-na página", "o motor pediu", "N itens pedidos ao Glove" ou "sem o Glove"). Um clique
-direito na sessão do Glove mostra onde o caminho para.
+Com `JANGADA_WPE_DEBUG=1`, cada etapa vai para o terminal ("botão direito na página", "o
+motor pediu", "N itens pedidos ao Glove" ou "sem o Glove"): se o menu faltar de novo, o
+log diz onde o caminho parou.
 
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa: a lista das fases 0 a 3 (página pela GPU, cliques,
@@ -435,7 +445,7 @@ Legenda:
 | Permissões (câmera, microfone, localização, notificação) | **Feito** | `connect_permission_request`; o pedido de mídia em `motor_wpe::midia` |
 | Pop-ups, `window.open`, clique do meio | **Feito** | `create` com recusa e `decide-policy` em `motor.rs` |
 | Ctrl+clique (aba nova) e Shift+clique num link | **Feito** | (Antes da 7.2 nenhum clique virava `click`.) Os eventos do mouse levam os modificadores do teclado desde a auditoria (7.1); antes iam vazios e o `decide-policy` nunca via o Ctrl |
-| Menu de contexto | **Parcial** | `connect_context_menu`; o menu é o do Glove (`CTX`). Funciona sem tela, com as ações; no Glove de verdade não apareceu no teste da pessoa (7.3, em investigação) |
+| Menu de contexto | **Pronto** | `connect_context_menu`; o menu é o do Glove (`CTX`). Conferido no Glove de verdade com entrada real, com as ações; o direito não fica preso depois do menu (7.3) |
 | Lista do `<select>` | **Feito** | `show-option-menu`; a lista é desenhada pela Jangada |
 | Escolher arquivo para enviar | **Feito** | `run-file-chooser` + o seletor do glove-ui |
 | Buscar na página (Ctrl+F) | **Feito** | `FindController` em `motor.rs` |

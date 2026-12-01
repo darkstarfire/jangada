@@ -594,6 +594,12 @@ impl Lugar {
         self.entrada.encaminhar(ui, &v, area, teclado, usadas);
     }
 
+    /// O menu de contexto foi para o Glove (ele fica com o mouse e com o soltar do botão
+    /// direito).
+    pub fn menu_de_contexto_aberto(&mut self) {
+        self.entrada.esquecer_direito();
+    }
+
     /// Os pedidos da página para a área de transferência e o que chegou dela.
     fn area_de_transferencia(&mut self, ui: &mut Ui) {
         for p in AREA.with(|a| std::mem::take(&mut *a.borrow_mut())) {

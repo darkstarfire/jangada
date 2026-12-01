@@ -1674,6 +1674,11 @@ impl Navegador {
         }
         self.ctx_dados = Some(c.clone());
         let mostrado = ui.context_menu((area.x + c.x as f32, area.y + c.y as f32), &itens);
+        // O menu do Glove fica com o soltar do botão direito: a página não o vê subir.
+        #[cfg(feature = "motor-wpe")]
+        if let Some(l) = self.lugar.as_mut().filter(|_| mostrado) {
+            l.menu_de_contexto_aberto();
+        }
         #[cfg(feature = "motor-wpe")]
         if plataforma::depurar() {
             match mostrado {

@@ -208,6 +208,13 @@ impl Entrada {
         }
     }
 
+    /// O menu de contexto abriu (o do Glove, que fica com o mouse): o botão direito é solto
+    /// lá, e a página nunca recebe o soltar. Ele sai dos botões segurados, senão os eventos
+    /// seguintes chegariam com o direito apertado (`buttons` 2 na página).
+    pub fn esquecer_direito(&mut self) {
+        self.botoes.remove(modificador_do_botao(BTN_DIREITO));
+    }
+
     /// As teclas que ficaram apertadas sobem na página que as recebeu.
     fn soltar_teclas(&mut self, t: u32, mods: Modifiers) {
         let teclas = std::mem::take(&mut self.apertadas);
@@ -393,6 +400,15 @@ mod testes {
         // A numeração do WPE, não a do kernel (0x110 era o esquerdo do kernel, e o WebKit
         // não fazia `click` com ele).
         assert_eq!((BTN_ESQUERDO, BTN_MEIO, BTN_DIREITO), (1, 2, 3));
+    }
+
+    #[test]
+    fn o_menu_de_contexto_solta_o_direito() {
+        // O Glove fica com o soltar do botão direito quando o menu abre: a Jangada o esquece.
+        let mut e = Entrada::default();
+        e.botoes = modificador_do_botao(BTN_DIREITO) | modificador_do_botao(BTN_ESQUERDO);
+        e.esquecer_direito();
+        assert_eq!(e.botoes, Modifiers::POINTER_BUTTON1);
     }
 
     #[test]
