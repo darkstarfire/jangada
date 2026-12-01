@@ -19,6 +19,7 @@ O resumo:
   de outro site, o PDF de página longa e o recuo do buffer recusado.
 - **O ritmo dos quadros** segue o compositor (`WPEScreenSyncObserver`, 7.8), e não mais o
   temporizador fixo de 60 Hz do WebKit: sem tela, a 144 Hz, 149 quadros/s contra 60.
+- **Trocar de aba** mostra a aba na hora, sem a página transparente (7.9, sem tela).
 - **Falta:** conferir com a mão o resto da entrada (teclas e acentos, colar, `<select>`,
   enviar arquivo, tela cheia, Ctrl+clique, arrastar, redimensionar), medir vídeo 1080p e
   WebRTC com a tela, conferir o ritmo novo no Glove com a tela acesa, e os bloqueios externos (IME e sincronização explícita no Glove, o
@@ -504,6 +505,73 @@ Testes (`ritmo::testes`):
 
 No glove-ui, `tela_pelo_modo_atual`.
 
+### 7.9 A página transparente ao trocar de aba
+Com duas abas ou mais, a aba escolhida ficava com a área da página transparente (o que
+estava atrás da janela aparecia) por um tempo. Reproduzido no labwc sem tela, com duas
+abas de cores diferentes (vermelha e azul), clicando na faixa de abas pelo mouse virtual
+e capturando a tela de 16 em 16 ms.
+
+**Medido antes:**
+- Na primeira troca, o furo ficou preto (transparente) uns 170 ms, até o quadro novo do
+  motor.
+- Nas trocas seguintes entre as duas abas, ficou preto até o fim da captura (mais de
+  320 ms). Ele só voltava quando algo na página mudava (o mouse passando por cima, uma
+  animação).
+
+**As causas:**
+1. **O quadro jogado fora:** a aba que ia para trás tinha a subsuperfície esvaziada
+   (`Gpu::esconder`, com `attach(None)`), e o último quadro voltava ao motor. Quando a aba
+   voltava, ela era mapeada sem buffer nenhum. O motor não manda quadro novo de uma página
+   que não mudou: ele conta que a plataforma continue mostrando o último. A janela, por
+   cima, deixa um furo transparente onde a página aparece, então até a página mudar o furo
+   mostrava o que estava atrás da janela.
+2. **O primeiro quadro vazio:** numa aba aberta atrás, que aparece pela primeira vez, o
+   primeiro quadro do motor vem vazio. Ele compõe antes de pintar os ladrilhos, e o vazio
+   em XR24 é preto. Medido com a hora do sistema no log e nas capturas: a aba subiu 7 ms
+   depois do clique, o primeiro quadro chegou 10 ms depois e o segundo 85 ms depois do
+   primeiro. As capturas entre os dois quadros são pretas, e as depois do segundo já
+   vermelhas.
+3. **No caminho SHM**, a janela guardava só o último quadro da CPU, o da última aba. A
+   que voltava ficava branca até o motor desenhar de novo.
+
+**A correção** (`src/wpe/gpu.rs`, `src/motor_wpe.rs`):
+- **A aba que vai para trás** guarda o último quadro na subsuperfície (`Gpu::para_tras`).
+  Para o motor o quadro foi mostrado; o buffer só volta a ele quando o compositor o
+  soltar, no próximo quadro da aba.
+- **A aba que volta** sobe para cima das irmãs (`Gpu::para_frente`, com o `place_below`
+  da janela) e cobre as de trás. Elas ficam embaixo dela, opacas e no mesmo lugar.
+- **Janela de outro tamanho:** se a janela mudou de tamanho com a aba atrás, a aba sai da
+  tela como antes (`guardar_atras`), porque a subsuperfície não é recortada pela janela e
+  vazaria dela. Ao voltar, o tamanho novo faz o motor desenhar.
+- **O primeiro quadro de uma página** fica retido fora da tela (`chegada`), e o segundo
+  toma o lugar dele. Se o segundo não vier em 150 ms (`RETER_O_PRIMEIRO`), o primeiro
+  entra. Enquanto isso continua à vista o que estava: a aba anterior, guardada embaixo.
+- **Uma página sem quadro nenhum** e sem nada embaixo: a janela pinta no furo a cor de
+  fundo do motor, sem a troca do tema escuro. O primeiro quadro pede outro desenho da
+  janela, que abre o furo.
+- **Sem GPU**, cada aba guarda o último quadro da CPU (`Guardados`).
+- Com `JANGADA_WPE_DEBUG=1` o log diz quando uma aba vai para trás, para a frente ou sai
+  da tela, e quando o primeiro quadro fica retido.
+
+**Medido depois** (release, mesmo teste):
+- Trocas entre abas já vistas: a aba certa já na primeira captura (uns 145 ms depois do
+  clique, que inclui a espera do mouse virtual), sem preto, também com a aba escondida
+  15 s.
+- A primeira visita de uma aba aberta atrás: sem preto nas três tentativas.
+- Sem GPU (`JANGADA_WPE_SHM=1`): as trocas entre abas já vistas são imediatas; na
+  primeira visita aparece o branco do fundo do motor até o primeiro quadro da CPU (uns
+  200 ms).
+- A janelinha de extensão continua abrindo e recebendo o clique.
+
+Testes:
+- `a_aba_de_tras_guarda_o_quadro`: guarda na mesma área e com quadro, e esconde quando a
+  janela mudou de tamanho;
+- `os_quadros_da_cpu_por_aba`;
+- `o_primeiro_quadro_fica_retido_ate_o_segundo`: retém, troca, mostra direto depois, e o
+  prazo de 150 ms.
+
+Não conferido no Glove de verdade: a tela estava travada.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa, o que ainda não foi conferido com a mão: teclas e
    acentos, colar, `<select>`, enviar arquivo, tela cheia, e o que a 7.1 corrigiu sem tela
@@ -515,8 +583,8 @@ No glove-ui, `tela_pelo_modo_atual`.
    a janelinha e os cliques no player, sem tela (7.2).
 2. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
-3. O ritmo dos quadros conferido no Glove de verdade com a tela acesa (7.8) e numa tela
-   de mais de 60 Hz; a sincronização explícita quando o Glove tiver o protocolo.
+3. O ritmo dos quadros (7.8) e a troca de abas (7.9) conferidos no Glove de verdade com a
+   tela acesa, e o ritmo numa tela de mais de 60 Hz; a sincronização explícita quando o Glove tiver o protocolo.
 4. O PR do glove-ui (`jangada/wpe-dmabuf`) para o repositório de origem, ou o fork como
    endereço oficial do submódulo.
 5. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
@@ -565,7 +633,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `dcfca95` | A branch passa a se chamar `jangada-WPEWebKit` |
 | `816fa6c` | Este relatório atualizado com os testes com a tela |
 | `4a95113` | Os cliques dentro da janelinha das extensões (7.7) |
-| (o seguinte) | O ritmo dos quadros pelo compositor (`WPEScreenSyncObserver`) e o submódulo com `Ui::screen()` (7.8) |
+| `7e278c6` | O ritmo dos quadros pelo compositor (`WPEScreenSyncObserver`) e o submódulo com `Ui::screen()` (7.8) |
+| (o seguinte) | A página transparente ao trocar de aba (7.9) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -659,7 +728,7 @@ Legenda:
 | Carregar, voltar, avançar, recarregar, parar | **Pronto** | `motor.rs`, comum aos dois motores |
 | Recarregar sem cache (Ctrl+Shift+R) | **Feito** | `main.rs`, o mesmo atalho do GTK |
 | Barra: sugestões, favoritos, histórico, buscas recentes, buscador | **Feito** | `main.rs` é o mesmo nos dois motores |
-| Várias abas (Ctrl+T/W/Tab, fixar, reabrir, ordem, faixa) | **Feito** | Uma subsuperfície por aba; as de trás desmapeadas com `attach(None)` (Fase 2) |
+| Várias abas (Ctrl+T/W/Tab, fixar, reabrir, ordem, faixa) | **Feito** | Uma subsuperfície por aba; as de trás desmapeadas, guardando o último quadro embaixo da escolhida, e a escolhida em cima: a aba que volta aparece na hora, sem o furo transparente (7.9; conferido sem tela) |
 | Janela privada (Ctrl+Shift+N) | **Feito** | Processo à parte com `--private`, como no GTK. Conferido abrindo `--private https://example.com` pela GPU |
 | Título e progresso | **Feito** | `main.rs` |
 | Favicon | **Feito** | Pelo `page-icons` (`motor_wpe::ligar_icone`); o WPE não tem `favicon` na `WebView` |

@@ -289,6 +289,16 @@ pub fn cor_de_fundo(view: &WebView, css: &str) {
     view.set_background_color(&mut cor);
 }
 
+/// A cor de fundo do motor numa página (a que ele usa antes de a página pintar).
+fn fundo_de(view: &WebView) -> glove_ui::paint::Color {
+    let mut c = wk::Color::new(1.0, 1.0, 1.0, 1.0);
+    view.background_color(&mut c);
+    // SAFETY: o `Color` é um `WebKitColor` (quatro `f64`) vivo durante a leitura.
+    let k = unsafe { *glib::translate::ToGlibPtr::<*const wk::ffi::WebKitColor>::to_glib_none(&c).0 };
+    let b = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    rgba(b(k.red), b(k.green), b(k.blue), 255)
+}
+
 /// "Copiar Imagem": o arquivo baixado vai para a área de transferência do glove-ui (ele
 /// oferece a imagem em PNG e o arquivo). Devolve se o pedido entrou.
 pub fn copiar_arquivo_de_imagem(caminho: &Path) -> bool {
@@ -478,8 +488,9 @@ pub struct Lugar {
     /// As páginas com subsuperfície: (a página, o número dela na `Gpu`).
     paginas: Vec<(glib::WeakRef<WebView>, u32)>,
     entrada: Entrada,
-    /// O último quadro da CPU da página escolhida (sem GPU).
-    quadro: Option<(glib::WeakRef<WebView>, Pixmap)>,
+    /// O último quadro da CPU de cada página (sem GPU): a aba que volta aparece com ele
+    /// na hora (o motor não manda quadro novo de uma página que não mudou).
+    quadros: Guardados<glib::WeakRef<WebView>, Pixmap>,
     /// A escala dada à janela do motor.
     escala: f64,
     /// Colar pedido: a página que recebe o que chegar.
@@ -487,6 +498,39 @@ pub struct Lugar {
     /// A janela estava em tela cheia e ativa (o que o motor já sabe).
     cheia: bool,
     ativa: bool,
+}
+
+/// A aba que vai para trás guarda o último quadro na subsuperfície (`Gpu::para_tras`)?
+/// Só com um quadro lá e na mesma área da janela de agora: com a janela de outro tamanho, a
+/// subsuperfície (que o compositor não recorta pela janela) apareceria fora dela, e a aba
+/// sai da tela (`Gpu::esconder`); quando ela volta, o tamanho novo faz o motor desenhar.
+fn guardar_atras(dela: (i32, i32, i32, i32), agora: (i32, i32, i32, i32), com_quadro: bool) -> bool {
+    com_quadro && dela == agora
+}
+
+/// O último de cada um: um valor por chave, o novo no lugar do velho.
+pub struct Guardados<K, V>(Vec<(K, V)>);
+
+impl<K, V> Default for Guardados<K, V> {
+    fn default() -> Self {
+        Guardados(Vec::new())
+    }
+}
+
+impl<K: PartialEq, V> Guardados<K, V> {
+    pub fn guardar(&mut self, k: K, v: V) {
+        self.0.retain(|(c, _)| *c != k);
+        self.0.push((k, v));
+    }
+
+    /// O valor da primeira chave que passa em `achar`.
+    pub fn de(&self, achar: impl Fn(&K) -> bool) -> Option<&V> {
+        self.0.iter().find(|(k, _)| achar(k)).map(|(_, v)| v)
+    }
+
+    pub fn reter(&mut self, ficar: impl Fn(&K) -> bool) {
+        self.0.retain(|(k, _)| ficar(k));
+    }
 }
 
 impl Lugar {
@@ -507,7 +551,7 @@ impl Lugar {
         } else {
             None
         };
-        Some(Lugar { janela, gpu, paginas: Vec::new(), entrada: Entrada::default(), quadro: None, escala: 0.0, colar: None, cheia: false, ativa: true })
+        Some(Lugar { janela, gpu, paginas: Vec::new(), entrada: Entrada::default(), quadros: Guardados::default(), escala: 0.0, colar: None, cheia: false, ativa: true })
     }
 
     /// O número da subsuperfície da página (criada na primeira vez).
@@ -536,12 +580,19 @@ impl Lugar {
         if w > 0 && h > 0 && (v.width(), v.height()) != (w, h) && (escolhida || v.width() == 0) {
             v.resized(w, h);
         }
+        let lugar = (area.x.round() as i32, area.y.round() as i32, w, h);
         if escolhida {
-            if !v.is_mapped() {
+            // A aba que volta sobe para cima das outras; o último quadro dela está lá.
+            let voltou = !v.is_mapped();
+            if voltou {
                 v.map();
             }
             if let Some((g, id)) = self.sub(view) {
-                g.posicionar(id, area.x.round() as i32, area.y.round() as i32, w, h);
+                if voltou {
+                    g.para_frente(id);
+                    QUADRO_NOVO.set(true);
+                }
+                g.posicionar(id, lugar.0, lugar.1, w, h);
             }
         } else {
             if v.is_mapped() {
@@ -550,7 +601,10 @@ impl Lugar {
             // (Só a que já tem subsuperfície: uma aba por trás que nunca apareceu não ganha.)
             let id = self.paginas.iter().find(|(w, _)| w.upgrade().as_ref() == Some(view)).map(|(_, id)| *id);
             if let (Some(g), Some(id)) = (&self.gpu, id) {
-                g.esconder(id);
+                match g.area(id) {
+                    Some((dela, com_quadro)) if guardar_atras(dela, lugar, com_quadro) => g.para_tras(id),
+                    _ => g.esconder(id),
+                }
             }
         }
     }
@@ -617,16 +671,39 @@ impl Lugar {
                 if crate::plataforma::depurar_quadros() {
                     eprintln!("jangada: quadro SHM na tela {} ms", crate::plataforma::ms());
                 }
-                self.quadro = Some((view.downgrade(), q));
+                self.quadros.guardar(view.downgrade(), q);
             }
         }
         // O quadro da CPU aparece sem GPU, para uma página sem subsuperfície, ou depois de o
         // compositor recusar um DMA-BUF (`Gpu::falhou`).
         let pela_cpu = self.gpu.as_ref().is_none_or(|g| g.modo() == gpu::Modo::Cpu);
         self.recuo();
-        let cpu = self.quadro.as_ref().filter(|(w, _)| w.upgrade().as_ref() == view && sup.as_ref().is_some_and(|s| s.gpu().is_none() || pela_cpu));
+        // (As páginas fechadas saem.)
+        self.quadros.reter(|w| w.upgrade().is_some());
+        let cpu = view.filter(|_| sup.as_ref().is_some_and(|s| s.gpu().is_none() || pela_cpu)).and_then(|v| self.quadros.de(|w| w.upgrade().as_ref() == Some(v)));
+        // Pela GPU, a janela abre um furo onde a subsuperfície da página aparece. Uma página
+        // que ainda não mandou quadro nenhum (a aba aberta atrás, que aparece pela primeira
+        // vez) deixaria o furo transparente: até o primeiro quadro, a janela pinta a cor de
+        // fundo do motor (o primeiro quadro pede outro desenho da janela, que abre o furo).
+        let sem_quadro = view.is_some_and(|v| {
+            let id = self.paginas.iter().find(|(w, _)| w.upgrade().as_ref() == Some(v)).map(|(_, id)| *id);
+            match (&self.gpu, id) {
+                (Some(g), Some(id)) => g.area(id).is_some_and(|(_, com)| !com),
+                _ => true,
+            }
+        });
         match cpu {
-            Some((_, q)) => ui.c.blit_pixmap(q, area.x, area.y),
+            Some(q) => ui.c.blit_pixmap(q, area.x, area.y),
+            None if !pela_cpu && sem_quadro => {
+                let cor = view.map(fundo_de).unwrap_or(rgba(255, 255, 255, 255));
+                if crate::plataforma::depurar_quadros() {
+                    eprintln!("jangada: a página ainda sem quadro: a janela pinta o fundo dela");
+                }
+                // A cor da página, sem a troca do tema escuro da janela (que a escureceria).
+                let antes = std::mem::replace(&mut ui.c.dark_remap, false);
+                ui.c.fill_rect(area.x, area.y, area.w, area.h, &solid(cor));
+                ui.c.dark_remap = antes;
+            }
             None if !pela_cpu => ui.c.clear_rect(area.x, area.y, area.w, area.h),
             None => ui.c.fill_rect(area.x, area.y, area.w, area.h, &solid(rgba(255, 255, 255, 255))),
         }
@@ -901,7 +978,33 @@ pub fn girar_glib() {
 
 #[cfg(test)]
 mod testes {
-    use super::fecha_a_janelinha;
+    use super::{fecha_a_janelinha, guardar_atras, Guardados};
+
+    #[test]
+    fn a_aba_de_tras_guarda_o_quadro() {
+        let area = (0, 92, 1100, 688);
+        // Na mesma área e com quadro: fica na subsuperfície, e volta na hora.
+        assert!(guardar_atras(area, area, true));
+        // Sem quadro nenhum (nunca desenhou): nada a guardar.
+        assert!(!guardar_atras(area, area, false));
+        // A janela mudou de tamanho com ela atrás: sai da tela (senão vazaria da janela).
+        assert!(!guardar_atras(area, (0, 92, 900, 500), true));
+    }
+
+    #[test]
+    fn os_quadros_da_cpu_por_aba() {
+        // Sem GPU: cada aba com o último quadro dela; trocar de aba não perde o da outra.
+        let mut q: Guardados<&str, u32> = Guardados::default();
+        q.guardar("vermelha", 1);
+        q.guardar("azul", 2);
+        q.guardar("vermelha", 3);
+        assert_eq!(q.de(|k| *k == "vermelha"), Some(&3));
+        assert_eq!(q.de(|k| *k == "azul"), Some(&2));
+        // A aba fechada sai.
+        q.reter(|k| *k != "azul");
+        assert_eq!(q.de(|k| *k == "azul"), None);
+        assert_eq!(q.de(|k| *k == "vermelha"), Some(&3));
+    }
 
     #[test]
     fn o_clique_na_janelinha_nao_a_fecha() {

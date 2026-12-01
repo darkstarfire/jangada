@@ -364,10 +364,15 @@ param num `compile_error!` do `main.rs`.
     buraco transparente que a Jangada deixa no lugar da página (o mesmo `clear_rect` do
     GTK). Assim tudo o que a Jangada desenha por cima da página (sugestões da barra, o
     balão do link, a janelinha das extensões, a faixa de pergunta) continua por cima. A
-    aba escolhida fica mapeada e no lugar; as outras são desmapeadas (o motor para de
-    desenhá-las) e a subsuperfície delas sai da tela. A janelinha de extensão é uma página
-    a mais no mesmo esquema (`medir` enquanto ela se mede, fora da tela). Sem GPU, o
-    quadro da CPU é desenhado no lugar do buraco.
+    aba escolhida fica mapeada, no lugar e em cima das irmãs (`Gpu::para_frente`); as
+    outras são desmapeadas (o motor para de desenhá-las), mas guardam o último quadro na
+    subsuperfície, embaixo da escolhida (`Gpu::para_tras`): o motor não manda quadro novo
+    de uma página que não mudou, e a aba que volta aparece com ele na hora
+    (RELATORIO-PARIDADE-WPE.md, 7.9). Com a janela de outro tamanho, a aba de trás sai da
+    tela (`esconder`), porque a subsuperfície não é recortada pela janela. O primeiro
+    quadro de uma página (que o motor compõe vazio) fica retido até o segundo. A janelinha
+    de extensão é uma página a mais no mesmo esquema (`medir` enquanto ela se mede, fora
+    da tela). Sem GPU, o último quadro da CPU de cada aba é desenhado no lugar do buraco.
   - a entrada: o mouse e as teclas da janela vão para a página escolhida (ou para a
     janelinha, com o mouse em cima ou o teclado nela), menos os atalhos da Jangada
     (`main.rs::teclas` usa o `native_key` do GTK); o mouse anota onde está (o menu de

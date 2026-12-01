@@ -148,6 +148,8 @@ struct Pagina {
     id: u32,
     superficie: WlSurface,
     sub: WlSubsurface,
+    /// A superfície da janela (a mãe da subsuperfície), para subir a página ao topo.
+    pai: WlSurface,
     viewport: WpViewport,
     view: glib::WeakRef<View>,
     buffers: HashMap<u64, Registro>,
@@ -160,6 +162,39 @@ struct Pagina {
     area: (i32, i32, i32, i32),
     /// O tamanho do último buffer mostrado (pixels), para o log.
     px: (i32, i32),
+    /// O primeiro quadro da página, retido fora da tela ([`RETER_O_PRIMEIRO`]): o
+    /// `wl_buffer`, o buffer do motor, o dano e quando chegou.
+    retido: Option<(WlBuffer, Buffer, Vec<[i32; 4]>, Instant)>,
+}
+
+/// Quanto o primeiro quadro de uma página fica retido esperando o segundo. O motor compõe o
+/// primeiro quadro de uma página que aparece pela primeira vez (uma aba aberta atrás) antes
+/// de pintar os ladrilhos dela: ele vem vazio, preto em XR24, e o segundo (uns 85 ms depois)
+/// já traz a página. Retido, ele não aparece; o segundo toma o lugar dele. Se o segundo não
+/// vier (uma página que só manda um), ele entra depois deste tempo.
+const RETER_O_PRIMEIRO: Duration = Duration::from_millis(150);
+
+/// O que fazer com um quadro que chega à subsuperfície.
+#[derive(Debug, PartialEq, Eq)]
+enum Chegada {
+    /// O primeiro da página: fica retido fora da tela.
+    Reter,
+    /// Vai para a tela, e o retido (se houver) volta ao motor sem ter aparecido.
+    Mostrar { soltar_retido: bool },
+}
+
+/// A regra da [`Chegada`]: `quadros` é quantos a página já pôs na tela.
+fn chegada(quadros: u64, tem_retido: bool) -> Chegada {
+    if quadros == 0 && !tem_retido {
+        Chegada::Reter
+    } else {
+        Chegada::Mostrar { soltar_retido: tem_retido }
+    }
+}
+
+/// O retido já esperou demais (e entra na tela)?
+fn retido_venceu(desde: Instant, agora: Instant) -> bool {
+    agora.duration_since(desde) >= RETER_O_PRIMEIRO
 }
 
 /// O que fazer com o motor depois de soltar o estado (chamar o motor dentro do despacho
@@ -381,7 +416,7 @@ impl Gpu {
         superficie.commit();
         let id = e.proxima;
         e.proxima += 1;
-        e.paginas.insert(id, Pagina { id, superficie, sub, viewport, view: view.downgrade(), buffers: HashMap::new(), na_tela: None, quadros: 0, esperando: None, area: (0, 0, 0, 0), px: (0, 0) });
+        e.paginas.insert(id, Pagina { id, superficie, sub, pai: pai.clone(), viewport, view: view.downgrade(), buffers: HashMap::new(), na_tela: None, quadros: 0, esperando: None, area: (0, 0, 0, 0), px: (0, 0), retido: None });
         drop(e);
         let _ = self.conn.flush();
         id
@@ -428,12 +463,61 @@ impl Gpu {
         let _ = self.conn.flush();
     }
 
+    /// A área da página na janela (pontos), e se ela tem um quadro na subsuperfície.
+    pub fn area(&self, id: u32) -> Option<((i32, i32, i32, i32), bool)> {
+        self.estado.borrow().paginas.get(&id).map(|p| (p.area, p.px != (0, 0)))
+    }
+
+    /// A aba foi para trás: o último quadro fica na subsuperfície, embaixo da escolhida
+    /// (que cobre a área toda, opaca). Quando a aba volta, ele aparece na hora: o motor não
+    /// manda quadro novo de uma página que não mudou, e sem ele o furo da janela ficava
+    /// transparente até a página mudar. O quadro é avisado ao motor como mostrado (ele não
+    /// espera o `frame` de uma página fora da tela); o buffer só volta quando o compositor o
+    /// soltar, no próximo quadro dela.
+    pub fn para_tras(&self, id: u32) {
+        let mut e = self.estado.borrow_mut();
+        let Some(p) = e.paginas.get_mut(&id) else { return };
+        if let (Some((_, b)), Some(v)) = (p.na_tela.take(), p.view.upgrade()) {
+            if depurar() {
+                eprintln!("jangada: aba {id} para trás, com o quadro {}x{} px guardado", p.px.0, p.px.1);
+            }
+            e.depois.push(Acao::Desenhado(v, b));
+        }
+        drop(e);
+        self.fazer_depois();
+    }
+
+    /// A aba foi escolhida: a subsuperfície dela sobe para cima das outras páginas (ainda
+    /// embaixo da janela), e cobre o que as de trás guardam. Vale no próximo commit da
+    /// janela.
+    pub fn para_frente(&self, id: u32) {
+        let e = self.estado.borrow();
+        let Some(p) = e.paginas.get(&id) else { return };
+        if depurar() {
+            eprintln!("jangada: aba {id} para a frente (quadro guardado: {}x{} px)", p.px.0, p.px.1);
+        }
+        p.sub.place_below(&p.pai);
+        drop(e);
+        let _ = self.conn.flush();
+    }
+
     /// Tira a página da tela (ex.: o motor mandou um quadro SHM, desenhado pela janela).
     pub fn esconder(&self, id: u32) {
         let mut e = self.estado.borrow_mut();
         let Some(p) = e.paginas.get_mut(&id) else { return };
+        // O primeiro quadro retido não vai mais aparecer aqui: volta ao motor.
+        if let (Some((_, b, _, _)), Some(v)) = (p.retido.take(), p.view.upgrade()) {
+            e.depois.push(Acao::Solto(v, b));
+            drop(e);
+            self.fazer_depois();
+            e = self.estado.borrow_mut();
+        }
+        let Some(p) = e.paginas.get_mut(&id) else { return };
         if p.na_tela.is_none() && p.px == (0, 0) {
             return;
+        }
+        if depurar() {
+            eprintln!("jangada: aba {id} fora da tela (sem quadro guardado)");
         }
         p.superficie.attach(None, 0, 0);
         p.superficie.commit();
@@ -444,6 +528,19 @@ impl Gpu {
         drop(e);
         let _ = self.conn.flush();
         self.fazer_depois();
+    }
+
+    /// Os primeiros quadros retidos que esperaram demais vão para a tela (chamado a cada
+    /// despacho; a batida fica rápida enquanto há quadros andando).
+    fn vencer_retidos(&self) {
+        let Ok(mut e) = self.estado.try_borrow_mut() else { return };
+        let qh = e.qh.clone();
+        let agora = Instant::now();
+        for p in e.paginas.values_mut() {
+            if p.retido.as_ref().is_some_and(|r| retido_venceu(r.3, agora)) {
+                mostrar_o_retido(p, &qh);
+            }
+        }
     }
 
     /// Mostra o quadro `buffer` da página `id` com o dano `dano` (pixels do buffer; vazio:
@@ -475,7 +572,8 @@ impl Gpu {
             Some(r) if r.falhou => return false,
             Some(Registro { wl: Some(wl), .. }) => {
                 let wl = wl.clone();
-                mostrar(p, &qh, &wl, b, dano);
+                let acoes = mostrar(p, &qh, &wl, b, dano);
+                e.depois.extend(acoes);
             }
             Some(_) => {
                 // Ainda sendo criado: mostra quando ficar pronto (o que esperava antes
@@ -554,6 +652,7 @@ impl Gpu {
     /// criados). Chamar depois de cada rodada de eventos do glove-ui e na batida.
     pub fn despachar(&self) {
         self.limpar_soltos();
+        self.vencer_retidos();
         {
             let (Ok(mut fila), Ok(mut e)) = (self.fila.try_borrow_mut(), self.estado.try_borrow_mut()) else { return };
             if let Err(erro) = fila.dispatch_pending(&mut e) {
@@ -636,8 +735,52 @@ impl Gpu {
     }
 }
 
-/// Põe `wl` (o buffer `chave`) na subsuperfície e pede o aviso de quadro mostrado.
-fn mostrar(p: &mut Pagina, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, buffer: Buffer, dano: &[[i32; 4]]) {
+/// Um quadro do motor para a subsuperfície: o primeiro da página fica retido (ver
+/// [`RETER_O_PRIMEIRO`]); os outros vão para a tela. Devolve o que avisar ao motor.
+fn mostrar(p: &mut Pagina, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, buffer: Buffer, dano: &[[i32; 4]]) -> Vec<Acao> {
+    let mut acoes = Vec::new();
+    match chegada(p.quadros, p.retido.is_some()) {
+        Chegada::Reter => {
+            if depurar() {
+                eprintln!("jangada: aba {}: o primeiro quadro retido, à espera do segundo", p.id);
+            }
+            // Para o motor ele foi mostrado (e desenha o próximo); o buffer fica aqui até
+            // o segundo tomar o lugar dele.
+            if let Some(v) = p.view.upgrade() {
+                acoes.push(Acao::Desenhado(v, buffer.clone()));
+            }
+            p.retido = Some((wl.clone(), buffer, dano.to_vec(), Instant::now()));
+            return acoes;
+        }
+        Chegada::Mostrar { soltar_retido } => {
+            if soltar_retido {
+                // Nunca foi ao compositor: volta ao motor já.
+                if let (Some((_, velho, _, _)), Some(v)) = (p.retido.take(), p.view.upgrade()) {
+                    acoes.push(Acao::Solto(v, velho));
+                }
+            }
+        }
+    }
+    anexar(p, qh, wl, (buffer.width(), buffer.height()), dano);
+    // Só o último quadro é avisado como mostrado (como na plataforma Wayland do WPE).
+    p.na_tela = Some((p.quadros, buffer));
+    acoes
+}
+
+/// O quadro retido esperou demais (a página só mandou um): vai para a tela. O motor já o
+/// tem como mostrado.
+fn mostrar_o_retido(p: &mut Pagina, qh: &QueueHandle<Ligacao>) {
+    let Some((wl, buffer, dano, _)) = p.retido.take() else { return };
+    if depurar() {
+        eprintln!("jangada: aba {}: o segundo quadro não veio; o primeiro vai para a tela", p.id);
+    }
+    // O dano dele valia contra o quadro de antes, que não estava na subsuperfície: tudo.
+    let _ = dano;
+    anexar(p, qh, &wl, (buffer.width(), buffer.height()), &[]);
+}
+
+/// Põe `wl` na subsuperfície e pede o aviso de quadro mostrado.
+fn anexar(p: &mut Pagina, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, px: (i32, i32), dano: &[[i32; 4]]) {
     if crate::plataforma::depurar_quadros() {
         eprintln!("jangada: quadro GPU entregue {} ms", crate::plataforma::ms());
     }
@@ -652,14 +795,16 @@ fn mostrar(p: &mut Pagina, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, buffer: Buf
     p.quadros += 1;
     p.superficie.frame(qh, (p.id, p.quadros));
     p.superficie.commit();
-    let px = (buffer.width(), buffer.height());
+    // O primeiro quadro da página (ou o primeiro depois de ela sair da tela): a janela
+    // pintava a cor de fundo no furo enquanto esperava, e precisa desenhar de novo para
+    // abri-lo.
+    if p.px == (0, 0) {
+        crate::plataforma::QUADRO_NOVO.set(true);
+    }
     if px != p.px && depurar() {
         eprintln!("jangada: GPU mostrando {}x{} px na área {}x{} pt", px.0, px.1, p.area.2, p.area.3);
     }
     p.px = px;
-    // Só o último quadro é avisado como mostrado (como na plataforma Wayland do WPE).
-    p.na_tela = Some((p.quadros, buffer));
-
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for Ligacao {
@@ -733,7 +878,8 @@ impl Dispatch<ZwpLinuxBufferParamsV1, (u32, u64)> for Ligacao {
                 r.wl = Some(buffer.clone());
                 if p.esperando.as_ref().is_some_and(|e| e.0 == chave) {
                     let (_, b, dano) = p.esperando.take().unwrap();
-                    mostrar(p, qh, &buffer, b, &dano);
+                    let acoes = mostrar(p, qh, &buffer, b, &dano);
+                    st.depois.extend(acoes);
                 }
             }
             Event::Failed => {
@@ -811,6 +957,20 @@ mod testes {
         assert_eq!(nome_modificador(0x0300_0000_004f_e010), "NVIDIA:0x4fe010");
         assert_eq!(nome_modificador(0x0200_0000_0000_1234), "AMD:0x1234");
         assert_eq!(nome_modificador(0x7f00_0000_0000_0001), "0x7f00000000000001");
+    }
+
+    #[test]
+    fn o_primeiro_quadro_fica_retido_ate_o_segundo() {
+        // A página nunca mostrou nada: o primeiro (vazio no motor) fica retido.
+        assert_eq!(chegada(0, false), Chegada::Reter);
+        // O segundo toma o lugar dele, que volta ao motor sem ter aparecido.
+        assert_eq!(chegada(0, true), Chegada::Mostrar { soltar_retido: true });
+        // Depois, todos vão direto (a aba que volta mostra o que guardou, sem esperar).
+        assert_eq!(chegada(5, false), Chegada::Mostrar { soltar_retido: false });
+        // Sem o segundo, o retido entra depois de 150 ms.
+        let t = Instant::now();
+        assert!(!retido_venceu(t, t + Duration::from_millis(100)));
+        assert!(retido_venceu(t, t + RETER_O_PRIMEIRO));
     }
 
     #[test]
