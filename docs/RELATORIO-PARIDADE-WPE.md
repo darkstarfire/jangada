@@ -1,6 +1,6 @@
 # Jangada → WPE WebKit: progresso e lacunas para a paridade
 
-Relatório da branch `port/wpe-webkit-glove-ui-fork`, atualizado em 1º de dezembro de 2026
+Relatório da branch `jangada-WPEWebKit` (antes `port/wpe-webkit-glove-ui-fork`), atualizado em 1º de dezembro de 2026
 depois das fases 0 a 6 (HEAD `e1bf470`). Complementa o `docs/PORTE-WPE.md`. A auditoria
 original (antes das fases) está no histórico do Git, no commit `0dc52f1`.
 
@@ -414,8 +414,8 @@ terminal quando o processo da página deixa de responder e quando volta
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `port/wpe-webkit-glove-ui-fork` (**ativa**, no GitHub) | 16 commits do porte sobre o `d16378f` (Jangada 2.2.1), mais o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
-| Jangada `port/wpe-webkit` (no GitHub) | Parou em `8b0b7f1` (os 6 commits iniciais e o relatório da auditoria). O submódulo aponta para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe: um clone novo com submódulos falha. Fica como histórico |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 16 commits do porte sobre o `d16378f` (Jangada 2.2.1), mais o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `da7bcde`, o que o submódulo aponta: 5 commits sobre o 0.2.84. `6608a3a` (`Ui::wayland()`, `App::events_dispatched`), `356976c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `5f36a20` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `625098c` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `da7bcde` (`glove_menu_socket()`) |
 
 Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:

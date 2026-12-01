@@ -1,8 +1,9 @@
 # O porte da Jangada para o WPE WebKit
 
-Estado: **em andamento** (branch `port/wpe-webkit`). O motor oficial continua sendo o
-WebKitGTK 6.0; o WPE entra atrás da feature `motor-wpe`, num binário à parte
-(`jangada-wpe`), até poder substituir o motor da janela principal.
+Estado: **em andamento** (branch `jangada-WPEWebKit`). O motor oficial continua sendo o
+WebKitGTK 6.0; o WPE entra atrás da feature `motor-wpe` (o mesmo binário `jangada`,
+compilado com `--no-default-features --features motor-wpe`), até poder substituir o
+WebKitGTK.
 
 Por que o WPE: a Jangada roda só em Wayland, e o WebKitGTK traz junto o GTK 4 inteiro (a
 janela do glove-ui vira uma janela do GTK, a página é um widget do GTK, a entrada passa
@@ -496,7 +497,7 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
 
 ---
 
-## 4. Estado (branch `port/wpe-webkit-glove-ui-fork`, com o `master` até `2ed8df3`)
+## 4. Estado (branch `jangada-WPEWebKit`, com o `master` até `2ed8df3`)
 
 ### O que compila e roda (conferido nesta máquina, WPE 2.54.3 instalado)
 - `cargo test` (padrão, WebKitGTK): limpo, 34 testes passando. glove-ui
