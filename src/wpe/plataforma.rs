@@ -2,7 +2,7 @@
 //! página num buffer e entrega aqui (`render_buffer`); a janela do glove-ui o põe na tela.
 //!
 //! - [`GloveDisplay`] (subclasse de `WPEDisplay`): o motor pede a ela as superfícies das
-//!   páginas (`create_view`), os formatos de buffer e a placa de vídeo.
+//!   páginas (`create_view`); sem placa de vídeo declarada, o motor desenha em memória comum.
 //! - [`GloveView`] (subclasse de `WPEView`): a superfície de uma página. Guarda o último
 //!   quadro até a janela pegá-lo ([`GloveView::tomar_quadro`]) e devolve o buffer ao motor
 //!   (`buffer_rendered` + `buffer_released`), que só então desenha o próximo.
@@ -11,8 +11,8 @@
 //! glove-ui. O caminho rápido (o buffer DMA-BUF numa `wl_subsurface`, sem cópia) pede
 //! `zwp_linux_dmabuf_v1` e subsuperfícies no glove-ui (docs/PORTE-WPE.md, 3.2).
 
-use std::cell::{Cell, OnceCell, RefCell};
-use std::ffi::{CStr, CString};
+use std::cell::{Cell, RefCell};
+use std::ffi::CStr;
 
 use glib::prelude::*;
 use glib::subclass::prelude::*;
@@ -28,16 +28,28 @@ mod imp {
     use super::*;
 
     #[derive(Default)]
-    pub struct GloveDisplay {
-        /// O nó da placa de vídeo que o motor usa (`JANGADA_WPE_DRM`).
-        pub no: OnceCell<CString>,
-    }
+    pub struct GloveDisplay;
 
     #[glib::object_subclass]
     impl ObjectSubclass for GloveDisplay {
         const NAME: &'static str = "JangadaGloveDisplay";
         type Type = super::GloveDisplay;
         type ParentType = wpe_platform::Display;
+
+        fn class_init(klass: &mut Self::Class) {
+            // A crate sempre declara uma placa de vídeo (`get_drm_device`) e os formatos
+            // DMA-BUF: com placa e sem formato, o processo da página escolhe a GPU e não
+            // consegue criar o buffer ("Failed to create GBM buffer … no valid format
+            // found"). Sem os dois, ele desenha em memória comum (`BufferSHM`), que é o que
+            // a janela mostra por enquanto. O caminho da GPU volta com o DMA-BUF (3.2).
+            // SAFETY: a classe desta subclasse começa pela `WPEDisplayClass`, e isto roda
+            // depois do `class_init` da crate, antes de existir qualquer instância.
+            unsafe {
+                let k = &mut *(klass as *mut Self::Class as *mut wpe_platform::ffi::WPEDisplayClass);
+                k.get_drm_device = None;
+                k.get_preferred_buffer_formats = None;
+            }
+        }
     }
 
     impl ObjectImpl for GloveDisplay {}
@@ -57,17 +69,13 @@ mod imp {
             Box::leak(Box::new(c.upcast::<InputMethodContext>()))
         }
 
+        // Os dois abaixo são exigidos pela crate, mas saem da classe no `class_init`.
         fn preferred_dmabuf_formats(&self) -> Option<BufferFormats> {
-            // Nenhum formato DMA-BUF preferido: o motor escolhe (e, sem EGL, desenha em
-            // memória comum, o `BufferSHM`).
             None
         }
 
         fn device_node(&self) -> &CStr {
-            self.no.get_or_init(|| {
-                let no = std::env::var("JANGADA_WPE_DRM").unwrap_or_else(|_| "/dev/dri/renderD128".into());
-                CString::new(no).unwrap_or_default()
-            })
+            c""
         }
     }
 
@@ -90,6 +98,9 @@ mod imp {
 
     impl wpe_platform::ViewImpl for GloveView {
         fn render_buffer(&self, buffer: Buffer, _dano: &[wpe_platform::ffi::WPERectangle]) {
+            if super::depurar() {
+                eprintln!("jangada-wpe: quadro {}x{} ({})", buffer.width(), buffer.height(), buffer.type_().name());
+            }
             // Um quadro que a janela não chegou a mostrar é trocado pelo novo (e devolvido
             // ao motor, senão ele espera para sempre).
             if let Some(velho) = self.quadro.replace(Some(buffer)) {
@@ -142,6 +153,12 @@ glib::wrapper! {
 glib::wrapper! {
     /// O método de entrada (ainda vazio).
     pub struct GloveIme(ObjectSubclass<imp::GloveIme>) @extends InputMethodContext;
+}
+
+/// `JANGADA_WPE_DEBUG=1`: conta no terminal o que a plataforma recebe do motor.
+pub fn depurar() -> bool {
+    thread_local!(static D: bool = std::env::var_os("JANGADA_WPE_DEBUG").is_some());
+    D.with(|d| *d)
 }
 
 impl GloveDisplay {

@@ -227,10 +227,16 @@ Cuidados encontrados lendo as crates:
 - `DisplayImpl::create_view(&self) -> &View`: o C espera a posse (transfer full) e a crate
   passa uma referência emprestada. A Jangada entrega uma referência que nunca solta
   (vazada de propósito, 8 bytes por aba), que é a que o motor recebe.
-- `DisplayImpl::device_node()` é obrigatório (vira `wpe_drm_device_new`): sem placa, a
-  Jangada devolve o nó que existir (`JANGADA_WPE_DRM`, `/dev/dri/renderD128`).
+- `DisplayImpl::device_node()` é obrigatório e a crate **sempre** liga `get_drm_device`
+  (`wpe_drm_device_new`). Com placa e sem formatos DMA-BUF, o processo da página escolhe
+  a GPU e falha ("Failed to create GBM buffer … no valid format found"), sem quadro
+  nenhum. A `GloveDisplay` tira `get_drm_device` e `get_preferred_buffer_formats` da
+  classe no próprio `class_init` (depois do da crate): aí o motor desenha em `BufferSHM`.
 - `DisplayImpl` desliga `get_egl_display`, `get_keymap`, `get_screen`: sem tela
-  declarada o motor usa 60 Hz e escala 1; sem keymap, só o `keyval` dos eventos vale.
+  declarada o motor usa 60 Hz; sem keymap, só o `keyval` dos eventos vale.
+- Sem `WPEToplevel` a página carrega mas **nunca desenha** (o WebKit só pinta o que está
+  `IsInWindow`). O `WPEToplevel` não é abstrato: `Toplevel::builder().display(..)`
+  basta, e é por ele que vai a escala (`scale_changed`) e o estado ativo (`state_changed`).
 - `WebView::connect_create` exige devolver uma `WebView` (não `Option`): para recusar
   uma janela é preciso a ffi direto (ou ignorar no `decide-policy`, NewWindowAction).
 - `Buffer::import_to_pixels()` funciona para SHM e DMA-BUF (o motor faz o mapeamento):
@@ -317,13 +323,14 @@ libepoxy, libgbm/libdrm (DMA-BUF), libxkbcommon, Skia (embutido no WebKit 2.46+)
 - `entrada.rs`: `ui::Input` → `wpe_platform::Event` (movimento, botões 1/2/3 com contagem
   de cliques, rolagem precisa, teclas especiais e texto digitado como keysyms).
 - `main.rs`: uma janela do glove-ui (Wayland puro) com a barra de endereço e a página
-  embaixo; tamanho e escala da área viram `View::resized` / escala.
+  embaixo; o tamanho da área (em pontos) vira `View::resized` e a escala da tela vai para
+  o `WPEToplevel` da janela (`scale_changed`): o quadro chega em pixels de tela.
 
 ### 3.3 O ciclo de eventos
 
 O WPE despacha tudo pelo `GMainContext` padrão; o glove-ui Wayland dorme no calloop. Neste
 primeiro corte a Jangada gira o contexto da GLib no `App::on_tick` (`iteration(false)` até
-esvaziar) com uma batida de 8 ms enquanto houver página e 250 ms parada. Funciona, mas
+esvaziar) com uma batida de 8 ms enquanto a página carrega ou desenha e 33 ms parada. Funciona, mas
 gasta um pouco de CPU parado. O certo é o glove-ui aceitar uma fonte de fora: o
 `EventLoop` do calloop tem um único fd (epoll), que entra na GLib com
 `glib::unix_fd_add_local` e a GLib vira o laço principal (ou o contrário, com
@@ -333,50 +340,57 @@ gasta um pouco de CPU parado. O certo é o glove-ui aceitar uma fonte de fora: o
 
 ## 4. Estado (branch `port/wpe-webkit`)
 
-### O que compila (conferido nesta máquina)
+### O que compila e roda (conferido nesta máquina, WPE 2.54.3 instalado)
 - `cargo check` / `cargo test` (padrão, WebKitGTK): limpos, 33 testes passando, o
   binário `jangada` igual a antes.
-- `cargo check --no-default-features --features motor-wpe --bin jangada-wpe`, com o
-  `system-deps` pulando o pkg-config (2.2): **sem erros nem avisos** contra as crates
-  2.54.3. Confere tipos, subclasses e chamadas; **não liga** (falta a biblioteca), e os
-  testes de `src/wpe/` (keysyms, atalhos, barra de endereço) só rodam com o WPE instalado.
+- `cargo build --no-default-features --features motor-wpe --bin jangada-wpe`: sem erros
+  nem avisos; `cargo test` do mesmo binário: 5 testes passando.
+- `jangada-wpe https://example.com` abre no Wayland (compositor Glove, escala 1.25): a
+  página carrega (sinais de endereço, progresso e fim chegando ao `Estado`) e os quadros
+  chegam em `WPEBufferSHM` de 1375×900 para a área de 1100×720 pontos. O quadro gravado
+  em arquivo mostra a página inteira, nítida e com as cores certas.
+- `JANGADA_WPE_DEBUG=1` conta no terminal os quadros, os tamanhos e o carregamento.
 - Misturar os motores (`--features motor-wpe` sem `--no-default-features`) para no
   `compile_error!` do `src/wpe/main.rs`: o glove-ui com GTK não serve para o WPE.
 
+O WPE do sistema precisa de: `-DENABLE_WPE_PLATFORM=ON -DENABLE_WPE_LEGACY_API=OFF` (sem
+isso o `.pc` exige a libwpe) e o `bwrap` no caminho gravado na biblioteca
+(`-DBWRAP_EXECUTABLE=/usr/bin/bwrap`; o pacote atual procura `/usr/local/bin/bwrap`, e
+sem ele o processo da página aborta em "Failed to start dbus proxy").
+
 ### O que existe no corte vertical (`src/wpe/`)
-- `plataforma.rs`: `GloveDisplay`, `GloveView` (guarda o quadro, devolve o buffer ao
-  motor, guarda o cursor pedido), `GloveIme` (vazio); conversão BGRA → `Pixmap`.
+- `plataforma.rs`: `GloveDisplay` (sem placa de vídeo: SHM), `GloveView` (guarda o
+  quadro, devolve o buffer ao motor, guarda o cursor pedido), `GloveIme` (vazio);
+  conversão BGRA → `Pixmap`.
 - `aba.rs`: `Motor` (sessão com cookies SQLite em `~/.local/share/jangada/WPE`, ajustes
-  iguais aos do `motor.rs`, o `AGENTE`), `AbaWpe` (a `WebView` com `display`, título,
-  endereço, carregando, progresso, erro; `redimensionar`), `PaginaWeb` para a `WebView`.
+  iguais aos do `motor.rs`, o `AGENTE`, o `WPEToplevel` da janela), `AbaWpe` (a
+  `WebView` com `display`, título, endereço, carregando, progresso, erro;
+  `redimensionar`), `PaginaWeb` para a `WebView`.
 - `entrada.rs`: entrar/sair, mover, botões esquerdo/meio/direito com contagem de
   cliques, rolagem (precisa, na escala), teclas especiais, atalhos com Ctrl/Alt/Super e
   texto digitado como keysyms.
 - `main.rs`: a janela (barra de endereço com Enter, Alt+←/→, F5, Esc para parar), a
   página embaixo, o cursor da página e a GLib girando no `tick`.
 
-### O que é esboço ou não foi testado
-- **Nada rodou de verdade**: o WPE não está instalado nesta máquina.
-- A escala: a superfície vai em pixels e o `zoom_level` da página recebe a escala da tela
-  (sem `WPEScreen`). O zoom da pessoa vai ter de multiplicar esse.
-- O sinal da rolagem (`SINAL_ROLAGEM`), se o motor aceita a `GloveDisplay` sem
-  `connect` nem EGL (e entrega `BufferSHM`) e se o `GloveIme` sem `view` basta: conferir
-  ao rodar.
+### O que ainda não foi conferido
+- A entrada com a mão na janela: o sinal da rolagem (`SINAL_ROLAGEM`), cliques, texto
+  digitado, atalhos, o cursor da página; e se o `GloveIme` sem `view` basta.
+- O desenho na GPU (sem placa declarada, o motor desenha na CPU): volta com o DMA-BUF.
 - O quadro é copiado (CPU) a cada vez, e o `blit_pixmap` calcula a impressão digital dele
   para o redesenho parcial: pesado em telas grandes.
+- O estado ativo da janela é fixo (`ACTIVE`): falta seguir o foco real da janela.
 - Teclado sem keycode de hardware nem tecla solta; sem toque; sem IME.
 - Ficam de fora do binário WPE: abas, downloads, extensões, escudos, senhas, menu de
   contexto, diálogos, permissões, tela cheia. Tudo isso já existe no `motor.rs` e passa
   quase igual (tabela 2.3).
 
 ### Próximos passos
-1. Instalar ou compilar o WPE 2.54.3 (`-DPORT=WPE -DENABLE_WPE_PLATFORM=ON`, metade dos
-   núcleos como no `ci/motor-slackware.sh`) e rodar o `jangada-wpe`; acertar o que a
-   lista acima marca para conferir.
+1. Conferir a entrada com a mão na janela (a lista acima) e recompilar o pacote do WPE
+   com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap`.
 2. glove-ui (`ui/`): uma fonte de eventos de fora (3.3) e um gancho de entrada crua
    (tecla apertada/solta com keycode e keysym, toque, `wl_pointer.axis_source`).
-3. glove-ui: `wl_subsurface` + `zwp_linux_dmabuf_v1` para a página (sem cópia), e a
-   `WPEScreen` com a escala certa.
+3. glove-ui: `wl_subsurface` + `zwp_linux_dmabuf_v1` para a página (sem cópia e com a
+   GPU de volta: a `GloveDisplay` volta a declarar a placa e os formatos).
 4. Passar o resto do `main.rs` para o `PaginaWeb` e escrever o `motor_wpe.rs` com os
    mesmos sinais do `motor.rs`; depois o `main.rs` escolhe o motor pela feature.
 5. Lacunas: imprimir, IME, área de transferência da página, recusar janelas no `create`.

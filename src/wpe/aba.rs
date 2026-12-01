@@ -10,7 +10,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use glib::prelude::*;
-use wpe_platform::ViewExt;
+use wpe_platform::{Toplevel, ToplevelExt, ToplevelState, ViewExt};
 use wpe_webkit::{LoadEvent, NetworkSession, Settings, WebView, WebViewExt};
 
 use crate::motor_comum::{Estado, PaginaWeb, AGENTE};
@@ -19,6 +19,9 @@ use crate::plataforma::{GloveDisplay, GloveView};
 /// A sessão (cookies, cache) e os ajustes das abas de uma janela.
 pub struct Motor {
     pub display: GloveDisplay,
+    /// A janela, para o motor: o WebKit só desenha a página que está numa janela
+    /// (`ActivityState::IsInWindow`), e é dela que a página tira a escala da tela.
+    pub janela: Toplevel,
     pub sessao: NetworkSession,
     pub ajustes: Settings,
 }
@@ -52,7 +55,10 @@ impl Motor {
         ajustes.set_media_playback_requires_user_gesture(false);
         ajustes.set_enable_site_specific_quirks(true);
         ajustes.set_user_agent(Some(AGENTE));
-        Motor { display: GloveDisplay::new(), sessao, ajustes }
+        let display = GloveDisplay::new();
+        let janela = Toplevel::builder().display(&display).build();
+        janela.state_changed(ToplevelState::ACTIVE);
+        Motor { display, janela, sessao, ajustes }
     }
 
     pub fn nova_aba(&self, url: &str) -> AbaWpe {
@@ -60,21 +66,22 @@ impl Motor {
         let estado = Rc::new(RefCell::new(Estado { endereco: url.to_string(), carregando: !url.is_empty(), ..Default::default() }));
         ligar(&view, &estado);
         if let Some(v) = view.wpe_view() {
+            v.set_toplevel(Some(&self.janela));
             v.set_visible(true);
             v.map();
         }
         if !url.is_empty() {
             view.load_uri(url);
         }
-        AbaWpe { view, estado, tamanho: (0, 0) }
+        AbaWpe { view, estado, tamanho: (0, 0, 0.0) }
     }
 }
 
 pub struct AbaWpe {
     pub view: WebView,
     pub estado: Rc<RefCell<Estado>>,
-    /// O tamanho dado à superfície (pixels).
-    tamanho: (i32, i32),
+    /// O tamanho dado à superfície (pontos) e a escala.
+    tamanho: (i32, i32, f64),
 }
 
 impl AbaWpe {
@@ -83,20 +90,23 @@ impl AbaWpe {
         self.view.wpe_view().and_then(|v| v.downcast::<GloveView>().ok())
     }
 
-    /// A área da página mudou: `w`×`h` pontos na escala `escala`. A superfície fica em
-    /// pixels e o zoom da página vira a escala, para o CSS ter o tamanho certo na tela
-    /// (a plataforma ainda não declara uma `WPEScreen` com a escala: a crate não deixa).
+    /// A área da página mudou: `w`×`h` pontos na escala `escala` (pixels por ponto). A
+    /// superfície fica em pontos e a escala vai para a janela do motor, que desenha em
+    /// pixels (o quadro chega com `w*escala`×`h*escala`).
     pub fn redimensionar(&mut self, w: f32, h: f32, escala: f32) {
-        let px = ((w * escala).round() as i32, (h * escala).round() as i32);
-        if px == self.tamanho || px.0 <= 0 || px.1 <= 0 {
+        let t = (w.round() as i32, h.round() as i32, escala as f64);
+        if t == self.tamanho || t.0 <= 0 || t.1 <= 0 || t.2 <= 0.0 {
             return;
         }
-        self.tamanho = px;
-        if let Some(v) = self.view.wpe_view() {
-            v.resized(px.0, px.1);
+        self.tamanho = t;
+        if crate::plataforma::depurar() {
+            eprintln!("jangada-wpe: superfície {}x{} (escala {escala})", t.0, t.1);
         }
-        if (self.view.zoom_level() - escala as f64).abs() > 0.001 {
-            self.view.set_zoom_level(escala as f64);
+        if let Some(v) = self.view.wpe_view() {
+            if let Some(j) = v.toplevel() {
+                j.scale_changed(t.2);
+            }
+            v.resized(t.0, t.1);
         }
     }
 }
@@ -110,6 +120,9 @@ fn ligar(view: &WebView, estado: &Rc<RefCell<Estado>>) {
                 if let Ok(mut e) = e.try_borrow_mut() {
                     f(&mut e);
                     e.mudou();
+                    if crate::plataforma::depurar() {
+                        eprintln!("jangada-wpe: {} carregando={} {:.0}% erro={:?}", e.endereco, e.carregando, e.progresso * 100.0, e.erro);
+                    }
                 }
             }
         }
