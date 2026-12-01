@@ -121,7 +121,7 @@ fn ligar(view: &WebView, estado: &Rc<RefCell<Estado>>) {
                     f(&mut e);
                     e.mudou();
                     if crate::plataforma::depurar() {
-                        eprintln!("jangada-wpe: {} carregando={} {:.0}% erro={:?}", e.endereco, e.carregando, e.progresso * 100.0, e.erro);
+                        eprintln!("jangada-wpe: {} «{}» carregando={} {:.0}% erro={:?}", e.endereco.chars().take(60).collect::<String>(), e.titulo, e.carregando, e.progresso * 100.0, e.erro);
                     }
                 }
             }

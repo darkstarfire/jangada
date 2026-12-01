@@ -13,11 +13,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::CStr;
+use std::rc::Rc;
 
 use glib::prelude::*;
 use glib::subclass::prelude::*;
 use glove_ui::paint::tiny_skia::Pixmap;
-use wpe_platform::{Buffer, BufferExt, BufferFormats, BufferSHM, InputMethodContext, View, ViewExt};
+use glib::translate::{from_glib_borrow, Borrowed, IntoGlibPtr, ToGlibPtr};
+use wpe_platform::{Buffer, BufferDMABuf, BufferExt, BufferFormatUsage, BufferFormats, BufferFormatsBuilder, BufferSHM, DRMDevice, InputMethodContext, View, ViewExt};
+
+use crate::gpu::Gpu;
 
 thread_local! {
     /// Chegou quadro novo de alguma página (a janela redesenha).
@@ -28,7 +32,11 @@ mod imp {
     use super::*;
 
     #[derive(Default)]
-    pub struct GloveDisplay;
+    pub struct GloveDisplay {
+        /// O caminho da GPU: a placa do compositor e os formatos que ele aceita. Sem isso
+        /// (`None`), o motor desenha na CPU (`BufferSHM`).
+        pub gpu: RefCell<Option<(DRMDevice, Vec<(u32, u64)>)>>,
+    }
 
     #[glib::object_subclass]
     impl ObjectSubclass for GloveDisplay {
@@ -37,17 +45,18 @@ mod imp {
         type ParentType = wpe_platform::Display;
 
         fn class_init(klass: &mut Self::Class) {
-            // A crate sempre declara uma placa de vídeo (`get_drm_device`) e os formatos
-            // DMA-BUF: com placa e sem formato, o processo da página escolhe a GPU e não
-            // consegue criar o buffer ("Failed to create GBM buffer … no valid format
-            // found"). Sem os dois, ele desenha em memória comum (`BufferSHM`), que é o que
-            // a janela mostra por enquanto. O caminho da GPU volta com o DMA-BUF (3.2).
+            // A crate liga `get_drm_device` sempre (com um nó fixo, e vaza um
+            // `WPEDRMDevice` por chamada) e `get_preferred_buffer_formats` com o que o
+            // `DisplayImpl` der. Com placa e sem formato, o processo da página escolhe a
+            // GPU e não consegue criar o buffer ("Failed to create GBM buffer … no valid
+            // format found"). Aqui os dois respondem juntos pelo `gpu`: placa e formatos
+            // do compositor, ou nenhum dos dois (e o motor desenha na CPU).
             // SAFETY: a classe desta subclasse começa pela `WPEDisplayClass`, e isto roda
             // depois do `class_init` da crate, antes de existir qualquer instância.
             unsafe {
                 let k = &mut *(klass as *mut Self::Class as *mut wpe_platform::ffi::WPEDisplayClass);
-                k.get_drm_device = None;
-                k.get_preferred_buffer_formats = None;
+                k.get_drm_device = Some(placa);
+                k.get_preferred_buffer_formats = Some(formatos);
             }
         }
     }
@@ -69,18 +78,52 @@ mod imp {
             Box::leak(Box::new(c.upcast::<InputMethodContext>()))
         }
 
-        // Os dois abaixo são exigidos pela crate, mas saem da classe no `class_init`.
         fn preferred_dmabuf_formats(&self) -> Option<BufferFormats> {
-            None
+            let gpu = self.gpu.borrow();
+            let (placa, lista) = gpu.as_ref()?;
+            let b = BufferFormatsBuilder::new(Some(placa));
+            b.append_group(None, BufferFormatUsage::Rendering);
+            for &(f, m) in lista {
+                b.append_format(f, m);
+            }
+            b.end()
         }
+
+        // Exigido pela crate, mas fora da classe (`class_init`): a placa vem do `gpu`.
 
         fn device_node(&self) -> &CStr {
             c""
         }
     }
 
+    /// `WPEDisplayClass::get_drm_device` (transfer none: a placa fica no `gpu`).
+    unsafe extern "C" fn placa(display: *mut wpe_platform::ffi::WPEDisplay) -> *mut wpe_platform::ffi::WPEDRMDevice {
+        // SAFETY: o motor só chama isto com a própria `GloveDisplay`.
+        let d: Borrowed<wpe_platform::Display> = unsafe { from_glib_borrow(display) };
+        let Some(d) = d.downcast_ref::<super::GloveDisplay>() else { return std::ptr::null_mut() };
+        match d.imp().gpu.borrow().as_ref() {
+            Some((p, _)) => p.to_glib_none().0,
+            None => std::ptr::null_mut(),
+        }
+    }
+
+    /// `WPEDisplayClass::get_preferred_buffer_formats` (transfer full).
+    unsafe extern "C" fn formatos(display: *mut wpe_platform::ffi::WPEDisplay) -> *mut wpe_platform::ffi::WPEBufferFormats {
+        // SAFETY: como em `placa`.
+        let d: Borrowed<wpe_platform::Display> = unsafe { from_glib_borrow(display) };
+        let Some(d) = d.downcast_ref::<super::GloveDisplay>() else { return std::ptr::null_mut() };
+        match wpe_platform::DisplayImpl::preferred_dmabuf_formats(d.imp()) {
+            Some(f) => f.into_glib_ptr(),
+            None => std::ptr::null_mut(),
+        }
+    }
+
     #[derive(Default)]
     pub struct GloveView {
+        /// O caminho da GPU desta página: a ligação e o número da subsuperfície.
+        pub gpu: RefCell<Option<(Rc<Gpu>, u32)>>,
+        /// O último quadro (tipo e tamanho) avisado no log.
+        pub visto: Cell<(bool, i32, i32)>,
         /// O último quadro que o motor entregou e a janela ainda não pegou.
         pub quadro: RefCell<Option<Buffer>>,
         /// O cursor que a página pediu ("pointer", "text"…).
@@ -97,9 +140,30 @@ mod imp {
     impl ObjectImpl for GloveView {}
 
     impl wpe_platform::ViewImpl for GloveView {
-        fn render_buffer(&self, buffer: Buffer, _dano: &[wpe_platform::ffi::WPERectangle]) {
-            if super::depurar() {
-                eprintln!("jangada-wpe: quadro {}x{} ({})", buffer.width(), buffer.height(), buffer.type_().name());
+        fn render_buffer(&self, buffer: Buffer, dano: &[wpe_platform::ffi::WPERectangle]) {
+            let dmabuf = buffer.downcast_ref::<BufferDMABuf>();
+            let tipo = (dmabuf.is_some(), buffer.width(), buffer.height());
+            if super::depurar() && self.visto.replace(tipo) != tipo {
+                let caminho = if dmabuf.is_some() { "DMA-BUF/GPU" } else { "SHM/CPU" };
+                eprintln!("jangada-wpe: quadros {}x{} px por {caminho} ({})", tipo.1, tipo.2, buffer.type_().name());
+            }
+            let gpu = self.gpu.borrow().clone();
+            if let Some((gpu, id)) = gpu {
+                match dmabuf {
+                    Some(d) => {
+                        let dano: Vec<[i32; 4]> = dano.iter().map(|r| [r.x, r.y, r.width, r.height]).collect();
+                        if !gpu.apresentar(id, d, &dano) {
+                            // Recusado pelo compositor: volta ao motor sem ir para a tela
+                            // (sem EGL a janela não consegue ler um DMA-BUF).
+                            let v = self.obj();
+                            v.buffer_rendered(&buffer);
+                            v.buffer_released(&buffer);
+                        }
+                        return;
+                    }
+                    // Um quadro na memória comum: a janela desenha, e a subsuperfície sai.
+                    None => gpu.esconder(id),
+                }
             }
             // Um quadro que a janela não chegou a mostrar é trocado pelo novo (e devolvido
             // ao motor, senão ele espera para sempre).
@@ -165,6 +229,12 @@ impl GloveDisplay {
     pub fn new() -> Self {
         glib::Object::new()
     }
+
+    /// Liga o caminho da GPU (antes de criar as páginas): a placa do compositor (nó
+    /// primário e render) e os formatos (fourcc, modificador) que ele aceita.
+    pub fn usar_gpu(&self, primario: &str, render: Option<&str>, formatos: Vec<(u32, u64)>) {
+        *self.imp().gpu.borrow_mut() = Some((DRMDevice::new(primario, render), formatos));
+    }
 }
 
 impl Default for GloveDisplay {
@@ -182,6 +252,16 @@ impl GloveView {
         self.buffer_rendered(&buffer);
         self.buffer_released(&buffer);
         pm
+    }
+
+    /// Manda os quadros DMA-BUF desta página para a subsuperfície `id` de `gpu`.
+    pub fn usar_gpu(&self, gpu: Rc<Gpu>, id: u32) {
+        *self.imp().gpu.borrow_mut() = Some((gpu, id));
+    }
+
+    /// A ligação da GPU desta página e o número da subsuperfície dela.
+    pub fn gpu(&self) -> Option<(Rc<Gpu>, u32)> {
+        self.imp().gpu.borrow().clone()
     }
 
     /// O cursor que a página pediu por último.
