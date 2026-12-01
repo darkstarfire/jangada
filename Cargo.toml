@@ -12,11 +12,34 @@ repository = "https://github.com/fabioaacarneiro/jangada"
 [[bin]]
 name = "jangada"
 path = "src/main.rs"
+required-features = ["motor-gtk"]
+
+# O porte para o WPE WebKit (docs/PORTE-WPE.md): a página na janela Wayland do glove-ui,
+# sem GTK. Compila com `--no-default-features --features motor-wpe`.
+[[bin]]
+name = "jangada-wpe"
+path = "src/wpe/main.rs"
+required-features = ["motor-wpe"]
+
+[features]
+default = ["motor-gtk"]
+# O motor de hoje: o WebKitGTK 6.0 e a janela do glove-ui sobre o GTK 4.
+motor-gtk = ["dep:webkit6", "glove-ui/gtk"]
+# O motor novo: o WPE WebKit 2.54 com a plataforma da Jangada (WPE Platform API) e o
+# glove-ui em Wayland puro.
+motor-wpe = ["dep:wpe-webkit", "dep:wpe-platform", "dep:glib", "dep:gio"]
 
 [dependencies]
 # O motor: o WebKitGTK 6.0 (GTK 4), o da distribuição.
-webkit6 = { version = "0.6", features = ["v2_42"] }
-glove-ui = { path = "ui/crates/ui", features = ["gtk"] }
+webkit6 = { version = "0.6", features = ["v2_42"], optional = true }
+# O backend GTK do glove-ui vem com a feature `motor-gtk`.
+glove-ui = { path = "ui/crates/ui" }
+# O WPE WebKit (feature `motor-wpe`): as mesmas versões do WebKitGTK que a Jangada usa,
+# e a mesma GLib do resto.
+wpe-webkit = { version = "2.54.3", optional = true }
+wpe-platform = { version = "2.54.3", optional = true }
+glib = { version = "0.22", optional = true }
+gio = { version = "0.22", optional = true }
 glove-config = { path = "ui/crates/config" }
 # O motor de bloqueio do Brave (EasyList, EasyPrivacy, filtros cosméticos).
 # O chaveiro do sistema (Secret Service): as senhas guardadas e a chave do Chrome.

@@ -215,9 +215,13 @@ tipos sem o WPE instalado** (o que este ambiente faz), o `system-deps` aceita pu
 pkg-config (o `cargo check` não liga nada):
 
 ```sh
-SYSTEM_DEPS_WPE_WEBKIT_2_0_NO_PKG_CONFIG=1 SYSTEM_DEPS_WPE_PLATFORM_2_0_NO_PKG_CONFIG=1 \
+SYSTEM_DEPS_WPE_WEBKIT_2_0_NO_PKG_CONFIG=1 SYSTEM_DEPS_WPE_WEBKIT_2_0_LIB=WPEWebKit-2.0 \
+SYSTEM_DEPS_WPE_PLATFORM_2_0_NO_PKG_CONFIG=1 SYSTEM_DEPS_WPE_PLATFORM_2_0_LIB=WPEPlatform-2.0 \
   cargo check -j $(( $(nproc) / 2 )) --no-default-features --features motor-wpe --bin jangada-wpe
 ```
+
+Com o WPE instalado, nada disso: `cargo build --no-default-features --features motor-wpe
+--bin jangada-wpe`.
 
 Cuidados encontrados lendo as crates:
 - `DisplayImpl::create_view(&self) -> &View`: o C espera a posse (transfer full) e a crate
@@ -292,11 +296,11 @@ libepoxy, libgbm/libdrm (DMA-BUF), libxkbcommon, Skia (embutido no WebKit 2.46+)
 ### 3.1 A fronteira do motor
 
 - `src/motor_comum.rs`: o que não depende do motor (compilado nos dois binários):
-  `Dialogo`, `Contexto`, os eventos de uma aba e o contrato `Aba` (carregar, voltar,
+  `Dialogo`, `Contexto`, os eventos de uma aba e o contrato `PaginaWeb` (carregar, voltar,
   avançar, recarregar, parar, zoom, executar script, estado). O `motor.rs` (WebKitGTK)
-  reexporta os tipos e implementa `Aba` para `webkit6::WebView`; o backend WPE a
+  reexporta os tipos e implementa `PaginaWeb` para `webkit6::WebView`; o backend WPE a
   implementa para a aba dele. A migração do `main.rs` para o contrato é gradual: cada uso
-  direto de `p.view.*` que passa a chamar o `Aba` é um passo que compila nos dois.
+  direto de `p.view.*` que passa a chamar o `PaginaWeb` é um passo que compila nos dois.
 - Features do `Cargo.toml`: `motor-gtk` (padrão: `webkit6` + `glove-ui/gtk`, binário
   `jangada`) e `motor-wpe` (`wpe-webkit` + `wpe-platform` + `glib`, glove-ui **sem** GTK,
   binário `jangada-wpe`). O `cargo build` de sempre não muda.
@@ -327,30 +331,53 @@ gasta um pouco de CPU parado. O certo é o glove-ui aceitar uma fonte de fora: o
 
 ---
 
-## 4. Estado
+## 4. Estado (branch `port/wpe-webkit`)
 
-Veja o fim do arquivo (atualizado a cada passo).
-
-### O que compila
-- `cargo check` (padrão, WebKitGTK): igual a antes.
+### O que compila (conferido nesta máquina)
+- `cargo check` / `cargo test` (padrão, WebKitGTK): limpos, 33 testes passando, o
+  binário `jangada` igual a antes.
 - `cargo check --no-default-features --features motor-wpe --bin jangada-wpe`, com o
-  `system-deps` pulando o pkg-config (2.2): confere tipos e chamadas contra as crates
-  2.54.3. **Não liga** sem a biblioteca instalada.
+  `system-deps` pulando o pkg-config (2.2): **sem erros nem avisos** contra as crates
+  2.54.3. Confere tipos, subclasses e chamadas; **não liga** (falta a biblioteca), e os
+  testes de `src/wpe/` (keysyms, atalhos, barra de endereço) só rodam com o WPE instalado.
+- Misturar os motores (`--features motor-wpe` sem `--no-default-features`) para no
+  `compile_error!` do `src/wpe/main.rs`: o glove-ui com GTK não serve para o WPE.
 
-### O que é esboço
-- Sem testar de verdade: o WPE não está instalado nesta máquina.
-- Quadro copiado para o `Canvas` (CPU) em vez de subsuperfície DMA-BUF.
-- Teclado por keysym sem keycode de hardware e sem tecla solta; sem toque; sem IME.
-- Sem abas, downloads, extensões, escudos, senhas, menu de contexto nem diálogos no binário
-  WPE: tudo isso já existe no `motor.rs` e passa para o WPE quase igual (tabela 2.3).
+### O que existe no corte vertical (`src/wpe/`)
+- `plataforma.rs`: `GloveDisplay`, `GloveView` (guarda o quadro, devolve o buffer ao
+  motor, guarda o cursor pedido), `GloveIme` (vazio); conversão BGRA → `Pixmap`.
+- `aba.rs`: `Motor` (sessão com cookies SQLite em `~/.local/share/jangada/WPE`, ajustes
+  iguais aos do `motor.rs`, o `AGENTE`), `AbaWpe` (a `WebView` com `display`, título,
+  endereço, carregando, progresso, erro; `redimensionar`), `PaginaWeb` para a `WebView`.
+- `entrada.rs`: entrar/sair, mover, botões esquerdo/meio/direito com contagem de
+  cliques, rolagem (precisa, na escala), teclas especiais, atalhos com Ctrl/Alt/Super e
+  texto digitado como keysyms.
+- `main.rs`: a janela (barra de endereço com Enter, Alt+←/→, F5, Esc para parar), a
+  página embaixo, o cursor da página e a GLib girando no `tick`.
+
+### O que é esboço ou não foi testado
+- **Nada rodou de verdade**: o WPE não está instalado nesta máquina.
+- A escala: a superfície vai em pixels e o `zoom_level` da página recebe a escala da tela
+  (sem `WPEScreen`). O zoom da pessoa vai ter de multiplicar esse.
+- O sinal da rolagem (`SINAL_ROLAGEM`), se o motor aceita a `GloveDisplay` sem
+  `connect` nem EGL (e entrega `BufferSHM`) e se o `GloveIme` sem `view` basta: conferir
+  ao rodar.
+- O quadro é copiado (CPU) a cada vez, e o `blit_pixmap` calcula a impressão digital dele
+  para o redesenho parcial: pesado em telas grandes.
+- Teclado sem keycode de hardware nem tecla solta; sem toque; sem IME.
+- Ficam de fora do binário WPE: abas, downloads, extensões, escudos, senhas, menu de
+  contexto, diálogos, permissões, tela cheia. Tudo isso já existe no `motor.rs` e passa
+  quase igual (tabela 2.3).
 
 ### Próximos passos
-1. Instalar ou compilar o WPE 2.54.3 (`-DPORT=WPE -DENABLE_WPE_PLATFORM=ON`) e rodar o
-   `jangada-wpe`: conferir se o motor entrega SHM sem EGL e se o `device_node` basta.
-2. glove-ui: fonte de eventos de fora (3.3) e um gancho de entrada crua (tecla
-   apertada/solta com keycode e keysym, toque, `wl_pointer.axis_source`).
-3. glove-ui: `wl_subsurface` + `zwp_linux_dmabuf_v1` para a página (sem cópia).
-4. Passar o `motor.rs` inteiro para o `Aba`/`motor_comum` e escrever `motor_wpe.rs` com
-   os mesmos sinais (a maioria é troca de crate, tabela 2.3).
+1. Instalar ou compilar o WPE 2.54.3 (`-DPORT=WPE -DENABLE_WPE_PLATFORM=ON`, metade dos
+   núcleos como no `ci/motor-slackware.sh`) e rodar o `jangada-wpe`; acertar o que a
+   lista acima marca para conferir.
+2. glove-ui (`ui/`): uma fonte de eventos de fora (3.3) e um gancho de entrada crua
+   (tecla apertada/solta com keycode e keysym, toque, `wl_pointer.axis_source`).
+3. glove-ui: `wl_subsurface` + `zwp_linux_dmabuf_v1` para a página (sem cópia), e a
+   `WPEScreen` com a escala certa.
+4. Passar o resto do `main.rs` para o `PaginaWeb` e escrever o `motor_wpe.rs` com os
+   mesmos sinais do `motor.rs`; depois o `main.rs` escolhe o motor pela feature.
 5. Lacunas: imprimir, IME, área de transferência da página, recusar janelas no `create`.
 6. CI e pacotes com o motor WPE (1.5).
