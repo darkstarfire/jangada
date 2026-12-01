@@ -11,8 +11,7 @@ O resumo:
   GPU (DMA-BUF) e a GLib gira dentro do laço do glove-ui.
 - **Falta:** conferir com a mão numa sessão Wayland de tela acesa (fases 0 a 3), medir
   rolagem/vídeo 1080p/WebRTC, e os bloqueios externos (IME e sincronização explícita no
-  Glove, o inspetor com o sandbox, instalar o pacote do WPE já recompilado com o
-  `bwrap` certo).
+  Glove, o inspetor com o sandbox).
 - **O motor padrão continua o WebKitGTK.** O WPE é opção de build
   (`JANGADA_MOTOR_TIPO=wpe`).
 
@@ -41,7 +40,8 @@ passou a rodar no WPE.
   Conferido rodando: `https://nao-existe.invalid` → área 1100×694 pt pela GPU.
 - `-DBWRAP_EXECUTABLE=/usr/bin/bwrap`: registrado aqui e no `docs/PORTE-WPE.md`; entra
   no `ci/motor-slackware.sh` na Fase 6. Recompilar o pacote do sistema fica com quem
-  mantém a máquina. **Compilado** em 1º/12: ver o item 2 de "O que falta".
+  mantém a máquina. **Resolvido** em 1º/12: o pacote do sistema foi recompilado e
+  instalado, e a biblioteca grava `/usr/bin/bwrap`.
 - Submódulo: alinhado nesta branch (`darkstarfire/glove-ui`, `jangada/wpe-dmabuf`).
 - **Teste manual pendente** (sessão Wayland): o critério da seção 5, Fase 0.
 
@@ -214,17 +214,13 @@ Sintomas (release, `JANGADA_WPE_DEBUG=1`, `ci/medir-wpe.sh https://www.youtube.c
 1. Na sessão Wayland com a tela acesa: a lista das fases 0 a 3 (página pela GPU, cliques,
    rolagem, teclas e acentos, colar, `<select>`, enviar arquivo, janelinha, tela cheia) e
    `ci/medir-wpe.sh` em páginas reais (rolagem, vídeo 1080p, WebRTC).
-2. Instalar o pacote do WPE já recompilado com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap`
-   (`/tmp/wpewebkit-2.54.3-x86_64-1_SBo.txz`, de 1º/12, com `upgradepkg`) e depois tirar
-   o `/usr/local/bin/bwrap`. A compilação está **resolvida**: a biblioteca do pacote grava
-   `/usr/bin/bwrap`. A instalada (de 30/11) ainda grava `/usr/local/bin/bwrap`.
-3. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
+2. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
-4. Um `WPEScreenSyncObserver` no ritmo do compositor; a sincronização explícita quando o
+3. Um `WPEScreenSyncObserver` no ritmo do compositor; a sincronização explícita quando o
    Glove tiver o protocolo.
-5. O PR do glove-ui (`jangada/wpe-dmabuf`) para o repositório de origem, ou o fork como
+4. O PR do glove-ui (`jangada/wpe-dmabuf`) para o repositório de origem, ou o fork como
    endereço oficial do submódulo.
-6. Os workflows do GitHub com o motor WPE (hoje só o WebKitGTK), a compilação do
+5. Os workflows do GitHub com o motor WPE (hoje só o WebKitGTK), a compilação do
    `ci/motor-slackware.sh` com `JANGADA_MOTOR_TIPO=wpe` rodada uma vez, e conferir se o
    `wpewebkit` das distribuições traz a WPE Platform.
 
@@ -430,7 +426,7 @@ Legenda:
 | `ci/motor-slackware.sh` para o WPE | **Feito** | `wpewebkit-2.54.3` com `-DPORT=WPE`; a compilação (horas) não foi rodada |
 | Workflows do GitHub | **Em aberto** | `release.yml` e `slackware.yml` só montam o WebKitGTK |
 | WPE das distribuições | **Em aberto** | Não conferido se trazem a WPE Platform |
-| `bwrap` do WPE do sistema | **Parcial** | Compilação resolvida: o pacote de 1º/12 (`-DBWRAP_EXECUTABLE=/usr/bin/bwrap`) grava `/usr/bin/bwrap`. Falta instalá-lo: a biblioteca em uso, de 30/11, ainda depende do `/usr/local/bin/bwrap`. O pacote Slackware da Jangada desliga o sandbox, então não precisa |
+| `bwrap` do WPE do sistema | **Pronto** | Recompilado com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap` e instalado em 1º/12: a biblioteca grava `/usr/bin/bwrap` e não depende mais do `/usr/local/bin/bwrap` (que ainda existe e pode sair). O pacote Slackware da Jangada desliga o sandbox, então não precisa |
 | Submódulo no GitHub | **Parcial** | Aponta para o fork `darkstarfire/glove-ui`; falta o PR para `fabioaacarneiro/glove-ui` ou decidir pelo fork |
 
 ## 5. O plano das fases
