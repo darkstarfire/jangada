@@ -89,27 +89,7 @@ impl Pagina {
     }
 }
 
-/// O tipo de um diálogo do JavaScript à espera da pessoa.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Dialogo {
-    /// alert(): só OK.
-    Alerta,
-    /// confirm(): Cancelar ou OK.
-    Confirma,
-    /// prompt(): um texto (o que a página sugere vem aqui), Cancelar ou OK.
-    Pergunta(String),
-}
-
-/// O que o botão direito pegou na página.
-#[derive(Clone, Debug, Default)]
-pub struct Contexto {
-    pub x: i32,
-    pub y: i32,
-    pub link: String,
-    pub selection: String,
-    pub editable: bool,
-    pub image: String,
-}
+pub use crate::motor_comum::{Contexto, Dialogo};
 
 pub type Shared = Rc<RefCell<Pagina>>;
 
@@ -325,8 +305,7 @@ pub fn iniciar(privada: bool, dados: &Path, aj: &crate::ajustes::Ajustes) {
     aplicar_cookies(crate::ajustes::COOKIES_TERCEIROS.load(std::sync::atomic::Ordering::Relaxed));
 }
 
-/// Como a Jangada se apresenta aos sites: o Safari no Linux, na versão de agora.
-pub const AGENTE: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15";
+pub use crate::motor_comum::AGENTE;
 
 /// O modo escuro nas páginas: a página invertida (as imagens e vídeos voltam ao normal).
 const ESCURO: &str = "html{filter:invert(0.92) hue-rotate(180deg)!important;background:#fff!important}\
@@ -1690,4 +1669,53 @@ pub fn codigo_fonte(view: &WebView, destino: Shared) {
         };
         v.load_html(&html, None);
     });
+}
+
+/// A `WebView` do WebKitGTK pelo contrato comum dos motores (`motor_comum::PaginaWeb`).
+impl crate::motor_comum::PaginaWeb for WebView {
+    fn carregar(&self, url: &str) {
+        self.load_uri(url);
+    }
+    fn recarregar(&self) {
+        self.reload();
+    }
+    fn recarregar_tudo(&self) {
+        self.reload_bypass_cache();
+    }
+    fn parar(&self) {
+        self.stop_loading();
+    }
+    fn voltar(&self) {
+        self.go_back();
+    }
+    fn avancar(&self) {
+        self.go_forward();
+    }
+    fn pode_voltar(&self) -> bool {
+        self.can_go_back()
+    }
+    fn pode_avancar(&self) -> bool {
+        self.can_go_forward()
+    }
+    fn carregando(&self) -> bool {
+        self.is_loading()
+    }
+    fn endereco(&self) -> String {
+        self.uri().map(|u| u.to_string()).unwrap_or_default()
+    }
+    fn titulo(&self) -> String {
+        self.title().map(|t| t.to_string()).unwrap_or_default()
+    }
+    fn zoom(&self) -> f64 {
+        self.zoom_level()
+    }
+    fn definir_zoom(&self, fator: f64) {
+        self.set_zoom_level(fator);
+    }
+    fn executar(&self, js: &str, mundo: Option<&str>) {
+        self.evaluate_javascript(js, mundo, None, None::<&gio::Cancellable>, |_| {});
+    }
+    fn encerrar(&self) {
+        self.terminate_web_process();
+    }
 }

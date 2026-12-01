@@ -13,6 +13,7 @@ mod extensoes;
 mod importar;
 mod inicio;
 mod motor;
+mod motor_comum;
 mod ponte;
 mod senhas;
 mod torrent;
@@ -34,6 +35,7 @@ use glove_ui::{
 
 use glove_ui::gtk::glib;
 use motor::Shared;
+use motor_comum::PaginaWeb;
 
 pub const VERSAO: &str = env!("CARGO_PKG_VERSION");
 
@@ -777,22 +779,22 @@ impl Navegador {
             }
             "Ctrl+R" | "F5" => {
                 if let Some(b) = &b {
-                    b.reload();
+                    b.recarregar();
                 }
             }
             "Ctrl+Shift+R" => {
                 if let Some(b) = &b {
-                    b.reload_bypass_cache();
+                    b.recarregar_tudo();
                 }
             }
             "Alt+Left" => {
                 if let Some(b) = &b {
-                    b.go_back();
+                    b.voltar();
                 }
             }
             "Alt+Right" => {
                 if let Some(b) = &b {
-                    b.go_forward();
+                    b.avancar();
                 }
             }
             "Escape" if self.achar.is_some() => {
@@ -1207,7 +1209,7 @@ impl Navegador {
             sem_troca(ui.c, |c| glove_ui::paint::icons::glyph(c, if loading { Glyph::Stop } else { Glyph::RotateRight }, rr.x + 10.0, rr.y + 10.0, 11.0, cor));
             if h.clicked {
                 if let Some(b) = self.view() {
-                    if loading { b.stop_loading() } else { b.reload() }
+                    if loading { b.parar() } else { b.recarregar() }
                 }
             }
         }
@@ -3734,7 +3736,7 @@ impl App for Navegador {
                 }
             }
         } else if self.sobre {
-            let motor_v = format!("{}.{}.{}", webkit6::functions::major_version(), webkit6::functions::minor_version(), webkit6::functions::micro_version());
+            let motor_v = motor_comum::versao_texto(webkit6::functions::major_version(), webkit6::functions::minor_version(), webkit6::functions::micro_version());
             let texto = tr!("O navegador do Glove OS. Motor: WebKitGTK {}, o do sistema (as correções de segurança chegam pelas atualizações da distribuição). Leve: a placa de vídeo desenha as páginas e nada fica rodando de fundo.", motor_v);
             if ui.alert(glove_ui::AlertKind::Note, &format!("Jangada {VERSAO}"), &texto, &[tr!("OK")]).is_some() {
                 self.sobre = false;
