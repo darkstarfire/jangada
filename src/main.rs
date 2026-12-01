@@ -544,6 +544,15 @@ struct Navegador {
 }
 
 impl Navegador {
+    /// WPE: a janela trabalhou fora do despacho da GLib (o `poll` dela é acordado no fim da
+    /// rodada: ver `LacoGlib`). No GTK, nada.
+    fn marcar_glib(&self) {
+        #[cfg(feature = "motor-wpe")]
+        if let Some(l) = &self.laco {
+            l.marcar();
+        }
+    }
+
     fn aba(&self) -> Option<&Aba> {
         self.abas.get(self.atual)
     }
@@ -3677,6 +3686,7 @@ impl App for Navegador {
         let _ = fd;
         self.ler_servidor();
         self.mudou = true;
+        self.marcar_glib();
         true
     }
 
@@ -3693,6 +3703,7 @@ impl App for Navegador {
     /// Com o teclado na página: os atalhos da Jangada vêm antes (copiar, colar e o resto
     /// ficam com a página).
     fn native_key(&mut self, combo: &str) -> bool {
+        self.marcar_glib();
         let da_jangada = matches!(
             combo,
             "Ctrl+T" | "Ctrl+W" | "Ctrl+Tab" | "Ctrl+Shift+Tab" | "Ctrl+R" | "F5" | "Ctrl+Shift+R" | "Ctrl+," | "Ctrl+comma" | "Ctrl+P" | "Ctrl+Shift+T" | "Ctrl+H" | "Ctrl+J" | "Ctrl+Shift+N" | "Ctrl+U" | "Ctrl+Shift+I" | "Ctrl+L" | "F6" | "Ctrl+F" | "Ctrl+D" | "Ctrl+Shift+B" | "Alt+Left" | "Alt+Right" | "Alt+Home" | "Ctrl+=" | "Ctrl++" | "Ctrl+Shift+=" | "Ctrl+plus" | "Ctrl+equal" | "Ctrl+-" | "Ctrl+minus" | "Ctrl+0"
@@ -3762,6 +3773,10 @@ impl App for Navegador {
     fn events_dispatched(&mut self) -> bool {
         if let Some(l) = &self.lugar {
             l.despachar();
+        }
+        // As fontes da GLib anexadas nesta rodada fora do despacho dela (ver `LacoGlib`).
+        if let Some(l) = &self.laco {
+            l.acordar_se_preciso();
         }
         motor_wpe::quadro_pedido()
     }
@@ -3880,6 +3895,7 @@ impl App for Navegador {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
+        self.marcar_glib();
         match ui.window_id() {
             JANELA_PREFS => return self.preferencias(ui),
             JANELA_HIST => return self.janela_historico(ui),

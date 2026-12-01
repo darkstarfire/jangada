@@ -1,31 +1,46 @@
 //! A entrada da janela do glove-ui vira eventos do WPE para a página.
 //!
-//! O glove-ui entrega a entrada já resumida por quadro (posição, botões apertados e
-//! soltos, rolagem acumulada, teclas especiais e o texto digitado): isso basta para
-//! navegar, clicar, rolar e escrever. Ainda faltam no glove-ui (docs/PORTE-WPE.md, 4):
-//! tecla solta de verdade e código de hardware (aqui cada tecla é apertada e solta no mesmo
-//! quadro, só com o keysym), toque, botão direito solto e a origem da rolagem (roda ou
-//! touchpad).
+//! O glove-ui entrega a entrada por quadro: a posição, os botões apertados e soltos, a
+//! rolagem acumulada (e de onde veio, e o fim do gesto do touchpad), os modificadores e as
+//! teclas cruas (apertar, repetir e soltar, com o keycode e o keysym; `Ui::raw_keys`). Os
+//! eventos vão como na plataforma Wayland do próprio WPE (`WPEWaylandSeat.cpp`):
+//! coordenadas em pontos, os modificadores do teclado e os botões segurados em todo
+//! evento do mouse, e o botão que desceu fora do evento de soltar. Faltam o toque (o
+//! glove-ui não trata `wl_touch`) e o IME (o Glove não tem `zwp_text_input_v3`).
 
 use std::time::Instant;
 
+use glib::prelude::*;
+use glib::WeakRef;
 use glove_ui::ui::{Key, RawKey, RawKeyState};
 use glove_ui::{Rect, Ui};
 use wpe_platform::{Event, EventType, InputSource, Modifiers, View, ViewExt};
+
+use crate::motor::glib;
 
 /// O que já foi mandado para a página (para mandar só o que mudou).
 pub struct Entrada {
     /// As teclas apertadas que a Jangada usou como atalho: a tecla solta também não vai.
     engolidas: Vec<u32>,
+    /// As teclas que desceram na página e ainda não subiram: (keycode, keysym mandado). A
+    /// tecla solta vai com o mesmo keysym; e, se o teclado sair da página (outro campo,
+    /// outra aba, outra janela), todas sobem nela.
+    apertadas: Vec<(u32, u32)>,
+    /// A página que recebeu as teclas apertadas.
+    pagina_das_teclas: Option<WeakRef<View>>,
     inicio: Instant,
     dentro: bool,
     pos: (f32, f32),
-    meio: bool,
+    /// Os botões segurados na página (`POINTER_BUTTON1/2/3`): vão nos eventos seguintes, e
+    /// o mouse continua com a página até soltá-los (como a captura implícita do Wayland).
+    botoes: Modifiers,
+    /// Um gesto de rolagem do touchpad está em andamento na página.
+    rolando: bool,
 }
 
 impl Default for Entrada {
     fn default() -> Self {
-        Entrada { engolidas: Vec::new(), inicio: Instant::now(), dentro: false, pos: (-1.0, -1.0), meio: false }
+        Entrada { engolidas: Vec::new(), apertadas: Vec::new(), pagina_das_teclas: None, inicio: Instant::now(), dentro: false, pos: (-1.0, -1.0), botoes: Modifiers::empty(), rolando: false }
     }
 }
 
@@ -33,6 +48,17 @@ impl Default for Entrada {
 const BTN_ESQUERDO: u32 = 0x110;
 const BTN_DIREITO: u32 = 0x111;
 const BTN_MEIO: u32 = 0x112;
+
+/// O modificador de um botão segurado (o esquerdo é o 1, o do meio o 2 e o direito o 3,
+/// como no WPE e no GDK).
+fn modificador_do_botao(b: u32) -> Modifiers {
+    match b {
+        BTN_ESQUERDO => Modifiers::POINTER_BUTTON1,
+        BTN_MEIO => Modifiers::POINTER_BUTTON2,
+        BTN_DIREITO => Modifiers::POINTER_BUTTON3,
+        _ => Modifiers::empty(),
+    }
+}
 
 /// O sentido da rolagem: no glove-ui (a soma dos `wl_pointer.axis`), positivo é para
 /// baixo; no WPE, positivo rola para cima (a plataforma Wayland do próprio WPE inverte o
@@ -51,6 +77,18 @@ fn rolagem(rx: f32, ry: f32) -> (f64, f64) {
     (rx as f64 * SINAL_ROLAGEM, ry as f64 * SINAL_ROLAGEM)
 }
 
+/// Os modificadores do teclado agora (Ctrl, Shift, Alt, Super).
+fn do_teclado(ui: &Ui) -> Modifiers {
+    let m = ui.mods();
+    let mut mods = Modifiers::empty();
+    for (on, f) in [(m.ctrl, Modifiers::KEYBOARD_CONTROL), (m.shift, Modifiers::KEYBOARD_SHIFT), (m.alt, Modifiers::KEYBOARD_ALT), (m.logo, Modifiers::KEYBOARD_META)] {
+        if on {
+            mods |= f;
+        }
+    }
+    mods
+}
+
 impl Entrada {
     fn agora(&self) -> u32 {
         self.inicio.elapsed().as_millis() as u32
@@ -61,70 +99,86 @@ impl Entrada {
     /// `usadas`: as teclas que a Jangada já usou (os atalhos dela não chegam à página).
     pub fn encaminhar(&mut self, ui: &Ui, view: &View, area: Rect, teclado: bool, usadas: &[String]) {
         let t = self.agora();
+        let teclas = do_teclado(ui);
+        // O teclado saiu da página (outro campo, outra aba, a janela perdeu o foco): as
+        // teclas que ficaram apertadas nela sobem, senão a página as acha seguradas.
+        let outra = self.pagina_das_teclas.as_ref().and_then(|w| w.upgrade()).is_some_and(|v| &v != view);
+        if !teclado || !ui.window_active() || outra {
+            self.soltar_teclas(t, teclas);
+        }
+
         let (mx, my) = ui.pointer();
         let dentro = ui.pointer_inside() && area.contains((mx, my));
+        // Com um botão segurado, o mouse continua com a página mesmo fora da área (arrastar
+        // para selecionar, uma barra de rolagem, um mapa).
+        let segurando = !self.botoes.is_empty();
         let (x, y) = na_pagina((mx, my), area);
-        let nenhum = Modifiers::empty();
         let fonte = InputSource::Mouse;
         let rolagem_fonte = if ui.scroll_from_touchpad() { InputSource::Touchpad } else { InputSource::Mouse };
 
-        if dentro != self.dentro {
+        if dentro != self.dentro && !segurando {
             let tipo = if dentro { EventType::PointerEnter } else { EventType::PointerLeave };
-            view.event(&Event::pointer_move_new(tipo, view, fonte, t, nenhum, x, y, 0.0, 0.0));
+            view.event(&Event::pointer_move_new(tipo, view, fonte, t, teclas | self.botoes, x, y, 0.0, 0.0));
             self.dentro = dentro;
         }
-        if dentro && (mx, my) != self.pos {
+        if (dentro || segurando) && (mx, my) != self.pos {
             let (dx, dy) = if self.pos.0 < 0.0 { (0.0, 0.0) } else { ((mx - self.pos.0) as f64, (my - self.pos.1) as f64) };
-            view.event(&Event::pointer_move_new(EventType::PointerMove, view, fonte, t, nenhum, x, y, dx, dy));
+            view.event(&Event::pointer_move_new(EventType::PointerMove, view, fonte, t, teclas | self.botoes, x, y, dx, dy));
         }
         self.pos = (mx, my);
 
+        // O botão que desce já vai nos modificadores do evento; o que sobe, não (como o
+        // `WPEWaylandSeat`).
+        let descer = |e: &mut Self, b: u32, n: u32| {
+            e.botoes |= modificador_do_botao(b);
+            view.event(&Event::pointer_button_new(EventType::PointerDown, view, fonte, t, teclas | e.botoes, b, x, y, n));
+        };
+        if dentro && ui.mouse_pressed() {
+            view.focus_in();
+            descer(self, BTN_ESQUERDO, ui.click_count().max(1) as u32);
+        }
+        if dentro && ui.right_clicked(area) {
+            descer(self, BTN_DIREITO, 1);
+        }
+        if dentro && ui.middle_button(area) == Some(true) && !self.botoes.contains(Modifiers::POINTER_BUTTON2) {
+            descer(self, BTN_MEIO, 1);
+        }
+        // Soltar vai para a página que recebeu o botão, onde quer que o mouse esteja.
+        let soltos = [
+            (BTN_ESQUERDO, ui.mouse_released()),
+            (BTN_DIREITO, ui.right_released()),
+            (BTN_MEIO, ui.middle_released()),
+        ];
+        for (b, solto) in soltos {
+            let m = modificador_do_botao(b);
+            if solto && self.botoes.contains(m) {
+                self.botoes.remove(m);
+                view.event(&Event::pointer_button_new(EventType::PointerUp, view, fonte, t, teclas | self.botoes, b, x, y, 0));
+            }
+        }
+
         if dentro {
-            let botao = |tipo: EventType, b: u32, n: u32| Event::pointer_button_new(tipo, view, fonte, t, nenhum, b, x, y, n);
-            if ui.mouse_pressed() {
-                view.focus_in();
-                view.event(&botao(EventType::PointerDown, BTN_ESQUERDO, ui.click_count().max(1) as u32));
-            }
-            if ui.mouse_released() {
-                view.event(&botao(EventType::PointerUp, BTN_ESQUERDO, 0));
-            }
-            // O glove-ui só conta o botão direito apertado: ele é solto no mesmo quadro.
-            if ui.right_clicked(area) {
-                view.event(&botao(EventType::PointerDown, BTN_DIREITO, 1));
-                view.event(&botao(EventType::PointerUp, BTN_DIREITO, 0));
-            }
-            match ui.middle_button(area) {
-                Some(true) if !self.meio => {
-                    view.event(&botao(EventType::PointerDown, BTN_MEIO, 1));
-                    self.meio = true;
-                }
-                Some(false) if self.meio => {
-                    view.event(&botao(EventType::PointerUp, BTN_MEIO, 0));
-                    self.meio = false;
-                }
-                _ => {}
-            }
             let (rx, ry) = (ui.scroll_x_in(area), ui.scroll_in(area));
             if rx != 0.0 || ry != 0.0 {
                 let (dx, dy) = rolagem(rx, ry);
-                view.event(&Event::scroll_new(view, rolagem_fonte, t, nenhum, dx, dy, true, false, x, y));
+                view.event(&Event::scroll_new(view, rolagem_fonte, t, teclas | self.botoes, dx, dy, true, false, x, y));
+                self.rolando = rolagem_fonte == InputSource::Touchpad;
             }
+        }
+        // O fim do gesto do touchpad (os dedos saíram): a inércia e o `scroll-snap` da
+        // página esperam por ele.
+        if self.rolando && ui.scroll_stopped() {
+            view.event(&Event::scroll_new(view, InputSource::Touchpad, t, teclas | self.botoes, 0.0, 0.0, true, true, x, y));
+            self.rolando = false;
         }
 
         // As teclas como o teclado as mandou (o backend Wayland do glove-ui): apertar,
         // repetir e soltar, com o código do teclado.
         if teclado && !ui.raw_keys().is_empty() {
-            let m = ui.mods();
-            let mut mods = Modifiers::empty();
-            for (on, f) in [(m.ctrl, Modifiers::KEYBOARD_CONTROL), (m.shift, Modifiers::KEYBOARD_SHIFT), (m.alt, Modifiers::KEYBOARD_ALT), (m.logo, Modifiers::KEYBOARD_META)] {
-                if on {
-                    mods |= f;
-                }
-            }
+            self.pagina_das_teclas = Some(view.downgrade());
             for k in ui.raw_keys() {
-                match self.crua(k, usadas, mods) {
-                    Some((tipo, sym)) => view.event(&Event::keyboard_new(tipo, view, InputSource::Keyboard, t, mods, k.keycode + 8, sym)),
-                    None => {}
+                if let Some((tipo, sym)) = self.crua(k, usadas, teclas) {
+                    view.event(&Event::keyboard_new(tipo, view, InputSource::Keyboard, t, teclas, k.keycode + 8, sym));
                 }
             }
             return;
@@ -144,9 +198,19 @@ impl Entrada {
         }
     }
 
+    /// As teclas que ficaram apertadas sobem na página que as recebeu.
+    fn soltar_teclas(&mut self, t: u32, mods: Modifiers) {
+        let teclas = std::mem::take(&mut self.apertadas);
+        let Some(view) = self.pagina_das_teclas.take().and_then(|w| w.upgrade()) else { return };
+        for (codigo, sym) in teclas {
+            view.event(&Event::keyboard_new(EventType::KeyboardKeyUp, &view, InputSource::Keyboard, t, mods, codigo + 8, sym));
+        }
+    }
+
     /// O evento de uma tecla crua: (o tipo, o keysym), ou `None` se ela não vai para a
     /// página (um atalho da Jangada, ou a tecla solta dele). O keycode do WPE é o do XKB
-    /// (o do Wayland + 8, como na plataforma Wayland do WPE).
+    /// (o do Wayland + 8, como na plataforma Wayland do WPE). A tecla solta leva o keysym
+    /// com que ela desceu (com tecla morta, o do caractere composto).
     fn crua(&mut self, k: &RawKey, usadas: &[String], mods: Modifiers) -> Option<(EventType, u32)> {
         match k.state {
             RawKeyState::Pressed | RawKeyState::Repeated => {
@@ -156,14 +220,22 @@ impl Entrada {
                     }
                     return None;
                 }
-                Some((EventType::KeyboardKeyDown, keysym_da_tecla(k, mods)))
+                let sym = keysym_da_tecla(k, mods);
+                if !self.apertadas.iter().any(|(c, _)| *c == k.keycode) {
+                    self.apertadas.push((k.keycode, sym));
+                }
+                Some((EventType::KeyboardKeyDown, sym))
             }
             RawKeyState::Released => {
                 if let Some(i) = self.engolidas.iter().position(|c| *c == k.keycode) {
                     self.engolidas.remove(i);
                     return None;
                 }
-                Some((EventType::KeyboardKeyUp, k.keysym))
+                let sym = match self.apertadas.iter().position(|(c, _)| *c == k.keycode) {
+                    Some(i) => self.apertadas.remove(i).1,
+                    None => k.keysym,
+                };
+                Some((EventType::KeyboardKeyUp, sym))
             }
         }
     }
@@ -283,6 +355,31 @@ mod testes {
         assert!(e.crua(&solta, &usadas, Modifiers::empty()).is_none());
         // A próxima vez que a mesma tecla for solta (sem atalho), vai.
         assert!(e.crua(&solta, &usadas, Modifiers::empty()).is_some());
+    }
+
+    #[test]
+    fn tecla_solta_com_o_keysym_da_descida() {
+        // "´" + "a": desce como "á" (0xe1); o teclado solta o "a" (0x61), e a página recebe
+        // a subida do "á".
+        let mut e = Entrada::default();
+        let desce = RawKey { state: RawKeyState::Pressed, keycode: 30, keysym: 0x61, text: Some("á".into()), combo: "A".into() };
+        let sobe = RawKey { state: RawKeyState::Released, keycode: 30, keysym: 0x61, text: None, combo: String::new() };
+        assert_eq!(e.crua(&desce, &[], Modifiers::empty()), Some((EventType::KeyboardKeyDown, 0xe1)));
+        assert_eq!(e.apertadas, vec![(30, 0xe1)]);
+        assert_eq!(e.crua(&sobe, &[], Modifiers::empty()), Some((EventType::KeyboardKeyUp, 0xe1)));
+        assert!(e.apertadas.is_empty());
+        // Repetir não anota de novo.
+        e.crua(&desce, &[], Modifiers::empty());
+        e.crua(&RawKey { state: RawKeyState::Repeated, ..desce.clone() }, &[], Modifiers::empty());
+        assert_eq!(e.apertadas.len(), 1);
+    }
+
+    #[test]
+    fn botoes_como_no_wpe() {
+        assert_eq!(modificador_do_botao(BTN_ESQUERDO), Modifiers::POINTER_BUTTON1);
+        assert_eq!(modificador_do_botao(BTN_MEIO), Modifiers::POINTER_BUTTON2);
+        assert_eq!(modificador_do_botao(BTN_DIREITO), Modifiers::POINTER_BUTTON3);
+        assert!(modificador_do_botao(0x113).is_empty());
     }
 
     #[test]

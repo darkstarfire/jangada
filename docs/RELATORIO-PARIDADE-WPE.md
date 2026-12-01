@@ -210,9 +210,37 @@ Sintomas (release, `JANGADA_WPE_DEBUG=1`, `ci/medir-wpe.sh https://www.youtube.c
   fechar: a conferência com a mão na sessão Wayland (fases 0 a 3), o inspetor (o sandbox)
   e o IME (o compositor).
 
+### 7.1 A auditoria de 1º/12 e as correções antes da tela
+Uma auditoria do código depois do merge do `master` achou, antes de qualquer teste com a
+tela acesa:
+
+| Achado | Estado | O que mudou |
+|---|---|---|
+| A GLib não acordava para uma fonte (`timeout_add_local`, `idle_add_local`, `spawn_local`) que a thread principal anexa fora do despacho dela: o `poll` ficava no prazo antigo, às vezes infinito. Provado com um teste em C na GLib 2.90.2 (3 s parado; com `g_main_context_wakeup`, na hora). O `g_source_set_ready_time` do WebKit acorda sozinho | **Corrigido** | `LacoGlib::marcar` em todo quadro, tecla e socket da janela; `LacoGlib::acordar_se_preciso` no fim de cada rodada (`events_dispatched`) chama o `wakeup`. Uma volta a mais por quadro, nenhuma com a janela parada. O comentário que dizia o contrário foi corrigido |
+| Os eventos do mouse iam sem modificadores: o Ctrl+clique num link não abria aba nova (`com_ctrl` no `decide-policy`), e o `PointerMove` ia sem o botão segurado (arrastar para selecionar) | **Corrigido** | `src/wpe/entrada.rs`: os modificadores do teclado e `POINTER_BUTTON1/2/3` em todo evento, como o `WPEWaylandSeat`; com um botão segurado, o mouse continua com a página fora da área e o soltar chega a ela |
+| O botão direito descia e subia no mesmo quadro | **Corrigido** | glove-ui: `Ui::right_released()`; o direito sobe quando é solto de verdade. `Ui::middle_released()` vale em toda a janela |
+| Uma tecla apertada na página ficava presa se o teclado saísse dela; com tecla morta, a subida ia com outro keysym ("a" em vez de "á") | **Corrigido** | As teclas apertadas sobem na página quando o teclado vai para um campo, outra aba ou a janela perde o foco; a subida leva o keysym da descida |
+| A rolagem do touchpad nunca avisava o fim do gesto | **Corrigido** | glove-ui: `Ui::scroll_stopped()` (`axis_stop`); a página recebe a rolagem com `is_stop` |
+| Copiar lia a seleção só do documento principal | **Parcial** | Desce pelos iframes do mesmo site; num iframe de outro site, nada (precisa de uma `WPEClipboard`). Recortar apaga a seleção do momento da resposta |
+| PDF de página muito longa | **Em aberto** | O documento inteiro numa imagem só: memória e tamanho máximo. Não testado |
+| Comentários desatualizados (`entrada.rs`, `plataforma.rs`, o `ui.rs` do glove-ui) e o `#[allow(unused_mut)]` duplicado no `motor.rs` | **Corrigido** | |
+
+Ficaram como estavam (baixos, sem efeito conhecido): o `wl_buffer` destruído ainda na
+tela quando o motor solta o buffer ao redimensionar (pode piscar: conferir com a tela);
+os formatos de todas as faixas do feedback DMA-BUF somados; a porta do inspetor
+escolhida abrindo e fechando uma porta livre.
+
+Verificado depois das correções: GTK e WPE em debug e em release sem avisos; testes GTK
+34, WPE 48 (+2: a tecla solta com o keysym da descida, os botões), `glove-ui` 13 (com e
+sem `gtk`). O clippy caiu de 52 para 51 avisos no GTK e de 60 para 58 no WPE (todos de
+estilo); o do `glove-ui` ficou em 31.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa: a lista das fases 0 a 3 (página pela GPU, cliques,
-   rolagem, teclas e acentos, colar, `<select>`, enviar arquivo, janelinha, tela cheia) e
+   rolagem, teclas e acentos, colar, `<select>`, enviar arquivo, janelinha, tela cheia), o
+   que a 7.1 corrigiu sem tela (Ctrl+clique e Shift+clique, arrastar para selecionar e
+   soltar fora da página, botão direito, inércia do touchpad, teclas que não ficam presas,
+   soltar e colar arquivo com a página parada, redimensionar sem piscar) e
    `ci/medir-wpe.sh` em páginas reais (rolagem, vídeo 1080p, WebRTC).
 2. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
@@ -230,7 +258,7 @@ Sintomas (release, `JANGADA_WPE_DEBUG=1`, `ci/medir-wpe.sh https://www.youtube.c
 |---|---|
 | Jangada `port/wpe-webkit-glove-ui-fork` (**ativa**, no GitHub) | 16 commits do porte sobre o `d16378f` (Jangada 2.2.1), mais o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (no GitHub) | Parou em `8b0b7f1` (os 6 commits iniciais e o relatório da auditoria). O submódulo aponta para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe: um clone novo com submódulos falha. Fica como histórico |
-| glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `5f36a20`, o que o submódulo aponta: 3 commits sobre o 0.2.84. `6608a3a` (`Ui::wayland()`, `App::events_dispatched`), `356976c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `5f36a20` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`) |
+| glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `625098c`, o que o submódulo aponta: 4 commits sobre o 0.2.84. `6608a3a` (`Ui::wayland()`, `App::events_dispatched`), `356976c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `5f36a20` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `625098c` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`) |
 
 Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 
@@ -252,6 +280,10 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `8ff154d` | Fase 5: release medido e o `ci/medir-wpe.sh` |
 | `9e8178e` | Fase 6: build e pacotes com o motor WPE (opção) |
 | `e1bf470` | A janela do motor aceita todas as páginas (o erro GBM); medida sem os escudos compilando |
+| `0c2117c` | O relatório com o estado depois das fases 0 a 6 |
+| `4222154` | Merge do `master` (2.2.2, 2.2.3, `JANGADA_USER_AGENT`); o `escudos.rs` sem `webkit6` |
+| `3279cc9`, `a4c2f71`, `e16ab9f` | O relatório: o merge e o `bwrap` do WPE do sistema |
+| (o seguinte) | As correções da auditoria antes da tela (7.1) e o submódulo em `625098c` |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -259,7 +291,7 @@ A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
 **Build e testes** (conferidos de novo em 1º de dezembro de 2026)
 - Padrão (WebKitGTK, `cargo test`): sem avisos, 34 testes passando.
-- WPE (`cargo test --no-default-features --features motor-wpe`): sem avisos, 46 testes
+- WPE (`cargo test --no-default-features --features motor-wpe`): sem avisos, 48 testes
   passando.
 - glove-ui (`cargo test -p glove-ui` no `ui/`): 13 testes passando. O `cargo test` do
   workspace `ui/` inteiro tem uma falha que não é do porte: o `glove-i18n` acha 3 textos
@@ -354,6 +386,7 @@ Legenda:
 | Diálogos JS (alert, confirm, prompt) | **Feito** | `connect_script_dialog` em `motor.rs` |
 | Permissões (câmera, microfone, localização, notificação) | **Feito** | `connect_permission_request`; o pedido de mídia em `motor_wpe::midia` |
 | Pop-ups, `window.open`, clique do meio | **Feito** | `create` com recusa e `decide-policy` em `motor.rs` |
+| Ctrl+clique (aba nova) e Shift+clique num link | **Feito** | Os eventos do mouse levam os modificadores do teclado desde a auditoria (7.1); antes iam vazios e o `decide-policy` nunca via o Ctrl |
 | Menu de contexto | **Feito** | `connect_context_menu`; o menu é do glove-ui |
 | Lista do `<select>` | **Feito** | `show-option-menu`; a lista é desenhada pela Jangada |
 | Escolher arquivo para enviar | **Feito** | `run-file-chooser` + o seletor do glove-ui |
@@ -362,7 +395,7 @@ Legenda:
 | Notificações da página | **Feito** | `connect_show_notification` |
 | Processo da página caiu (recuperar) | **Feito** | `connect_web_process_terminated` |
 | Código-fonte (Ctrl+U) | **Feito** | `motor::codigo_fonte` |
-| Imprimir / salvar PDF (Ctrl+P, `window.print()`) | **Parcial** | `src/wpe/pdf.rs`: o `snapshot` em folhas A4, conferido com `pdfinfo`. O texto do PDF não é selecionável (é imagem). `window.print()` vira mensagem à Jangada |
+| Imprimir / salvar PDF (Ctrl+P, `window.print()`) | **Parcial** | `src/wpe/pdf.rs`: o `snapshot` em folhas A4, conferido com `pdfinfo`. O texto do PDF não é selecionável (é imagem). `window.print()` vira mensagem à Jangada. Página muito longa: o documento inteiro numa imagem só (memória, tamanho máximo); não testado |
 | Ferramentas do desenvolvedor (Ctrl+Shift+I) | **Parcial** | Inspetor remoto numa aba. A página não se registra nele com o sandbox ligado (o D-Bus é bloqueado) |
 | Buffer recusado pela GPU durante o uso | **Em aberto** | `failed` devolve o buffer e avisa no log; não troca para SHM e nunca foi exercitado |
 
@@ -388,12 +421,12 @@ Legenda:
 | Senhas (`senhas.rs`, `chaveiro.rs`) | **Feito** | Independem do motor |
 | Downloads (lista, destino, cancelar, tentar de novo) | **Feito** | `connect_download_started` em `motor.rs` |
 | Torrent e `magnet:` | **Feito** | O desvio do `magnet:` no `decide-policy` |
-| Soltar arquivos na página | **Feito** | `wl_data_device` do glove-ui (`ui.take_drop`) → `arquivos.rs` |
+| Soltar arquivos na página | **Feito** | `wl_data_device` do glove-ui (`ui.take_drop`) → `arquivos.rs`. O `spawn_local` dele esperava a GLib acordar por outro motivo (7.1, corrigido) |
 | Importar dados (`importar.rs`) | **Feito** | Com a crate `soup` na feature `motor-wpe` |
 | Ajustes e página inicial | **Feito** | Independem do motor |
 | Apagar dados de navegação | **Feito** | Pela ffi (o `clear` da crate não faz nada) |
 | Copiar imagem | **Feito** | `ui.copy_files`: o glove-ui oferece PNG e o arquivo |
-| Área de transferência da página (Ctrl+C/V no site) | **Feito** | Copiar e colar texto e arquivos pelo glove-ui (`motor_wpe`, `area_de_transferencia`) |
+| Área de transferência da página (Ctrl+C/V no site) | **Parcial** | Copiar e colar texto e arquivos pelo glove-ui (`motor_wpe`, `area_de_transferencia`). Copiar lê a seleção por JS, descendo por shadow roots e iframes do mesmo site; num iframe de outro site não pega nada (falta uma `WPEClipboard`). O `navigator.clipboard` da página não chega ao sistema |
 | Vídeo | **Parcial** | O YouTube toca (medido sem tela: 47% no `WPEWebProcess`); 1080p com tela não medido |
 | Áudio, WebRTC, MSE, EME | **Em aberto** | GStreamer ligado ao `libWPEWebKit`; não testados |
 | Corretor ortográfico (pt_BR, en_US) | **Feito** | O WPE do sistema liga o `enchant-2` |
@@ -405,8 +438,8 @@ Legenda:
 | O que o glove-ui desenha sobre a área da página | **Parcial** | Fica embaixo da subsuperfície. O erro de carregamento vai numa faixa fora dela; listas e menus (superfícies próprias) ficam por cima |
 | Redimensionar | **Parcial** | O quadro antigo aparece esticado até chegar o novo; não testado com a mão |
 | Cursores | **Parcial** | Só "pointer"/"text" → `Hand`/`Text`; o resto vira seta (o glove-ui não tem mais formas) |
-| Teclado | **Feito** | `Ui::raw_keys()`: keydown/keyup com keycode XKB, repetição, teclas mortas ("´" + "a" = "á"); atalhos da Jangada não chegam à página |
-| Mouse e rolagem | **Feito** | Em pontos; a rolagem do touchpad vai marcada como touchpad |
+| Teclado | **Feito** | `Ui::raw_keys()`: keydown/keyup com keycode XKB, repetição, teclas mortas ("´" + "a" = "á"); atalhos da Jangada não chegam à página. A tecla solta leva o keysym com que desceu, e as apertadas sobem quando o teclado sai da página (7.1) |
+| Mouse e rolagem | **Feito** | Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |
 | IME (`zwp_text_input_v3`) | **Em aberto** | O Glove não oferece o protocolo; `GloveIme` vazio |
 | Toque | **Em aberto** | O glove-ui não trata `wl_touch` e esta máquina não tem toque |
 | Janela ativa | **Feito** | Segue o foco do compositor (`ACTIVE`) e a tela cheia |

@@ -355,7 +355,10 @@ pub fn inspecionar(_view: &WebView) {
 pub fn editar(view: &WebView, cmd: &str) {
     match cmd {
         "Copy" | "Cut" => {
-            const SELECAO: &str = "(function(){var e=document.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;if(e&&(e.tagName==='INPUT'||e.tagName==='TEXTAREA')&&typeof e.selectionStart==='number')return e.value.substring(e.selectionStart,e.selectionEnd);return String(getSelection())})()";
+            // A seleção do elemento em foco, descendo pelos shadow roots e pelos iframes do
+            // mesmo site. Um iframe de outro site não se deixa ler daqui: nele, copiar não
+            // pega nada (o limite que fica sem uma `WPEClipboard` da plataforma).
+            const SELECAO: &str = "(function(){function s(d){var e=d.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;if(e&&(e.tagName==='IFRAME'||e.tagName==='FRAME')){try{var c=e.contentDocument;if(c)return s(c)}catch(x){}}if(e&&(e.tagName==='INPUT'||e.tagName==='TEXTAREA')&&typeof e.selectionStart==='number')return e.value.substring(e.selectionStart,e.selectionEnd);return String(d.getSelection())}return s(document)})()";
             let (v, recortar) = (view.clone(), cmd == "Cut");
             view.evaluate_javascript(SELECAO, Some(crate::motor::MUNDO), None, None::<&gio::Cancellable>, move |r| {
                 let t = r.ok().map(|v| v.to_str().to_string()).unwrap_or_default();
@@ -363,6 +366,8 @@ pub fn editar(view: &WebView, cmd: &str) {
                     return;
                 }
                 AREA.with(|a| a.borrow_mut().push(Pedido::Copiar(t)));
+                // (Recortar apaga a seleção de quando a resposta chega: se ela mudou nesse
+                // meio-tempo, que é curto, apaga a nova. Limite conhecido.)
                 if recortar {
                     v.execute_editing_command("Delete");
                 }
@@ -645,14 +650,26 @@ pub fn midia(m: &wk::UserMediaPermissionRequest) -> (bool, bool, bool) {
 /// prepara o contexto e pergunta os descritores e o prazo (`g_main_context_prepare` e
 /// `query`); uma thread auxiliar faz o `poll` deles e avisa por um pipe, que o glove-ui
 /// observa (`Ui::watch_fd`); a thread principal confere e despacha (`check` e `dispatch`)
-/// e prepara de novo. Parada, a Jangada não acorda. (Uma fonte nova posta pela thread
-/// principal acorda o contexto: o descritor de acordar dele está entre os do `poll`.)
+/// e prepara de novo. Parada, a Jangada não acorda.
+///
+/// O `poll` da thread auxiliar usa o prazo calculado no último `prepare`. Uma fonte que a
+/// própria thread principal anexa fora do despacho da GLib (um `timeout_add_local`, um
+/// `idle_add_local` ou um `spawn_local` feito ao tratar a entrada ou o quadro do glove-ui)
+/// **não** acorda o contexto: a GLib só sinaliza o descritor de acordar quando quem anexa
+/// é outra thread. Sem aviso, a fonte ficaria esperando até o prazo antigo (às vezes
+/// infinito). Por isso a janela marca o trabalho feito fora da GLib ([`LacoGlib::marcar`])
+/// e, no fim de cada rodada de eventos, [`LacoGlib::acordar_se_preciso`] chama o
+/// `g_main_context_wakeup`: o `poll` volta, e o contexto é preparado de novo com as fontes
+/// novas. (O `g_source_set_ready_time`, que os temporizadores do WebKit usam, acorda
+/// sozinho.)
 pub struct LacoGlib {
     pipe: std::fs::File,
     pedir: std::sync::mpsc::Sender<(Vec<glib::ffi::GPollFD>, i32)>,
     voltou: std::sync::mpsc::Receiver<Vec<glib::ffi::GPollFD>>,
     fds: Vec<glib::ffi::GPollFD>,
     prioridade: i32,
+    /// A janela trabalhou fora da GLib desde a última rodada (pode ter anexado fontes).
+    trabalho: Cell<bool>,
 }
 
 impl LacoGlib {
@@ -686,9 +703,24 @@ impl LacoGlib {
                 }
             })
             .ok()?;
-        let mut l = LacoGlib { pipe: ler, pedir, voltou, fds: Vec::new(), prioridade: 0 };
+        let mut l = LacoGlib { pipe: ler, pedir, voltou, fds: Vec::new(), prioridade: 0, trabalho: Cell::new(false) };
         l.armar();
         Some(l)
+    }
+
+    /// A janela trabalhou fora do despacho da GLib (um quadro, uma tecla, um atalho):
+    /// pode ter anexado fontes que o `poll` em andamento não conhece.
+    pub fn marcar(&self) {
+        self.trabalho.set(true);
+    }
+
+    /// No fim da rodada de eventos: se houve trabalho fora da GLib, acorda o `poll` para o
+    /// contexto ser preparado de novo (com as fontes novas e o prazo delas). Uma volta a
+    /// mais por quadro, e nenhuma com a janela parada.
+    pub fn acordar_se_preciso(&self) {
+        if self.trabalho.replace(false) {
+            glib::MainContext::default().wakeup();
+        }
     }
 
     /// O descritor que o glove-ui observa.

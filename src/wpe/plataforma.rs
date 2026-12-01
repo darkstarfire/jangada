@@ -7,9 +7,15 @@
 //!   quadro até a janela pegá-lo ([`GloveView::tomar_quadro`]) e devolve o buffer ao motor
 //!   (`buffer_rendered` + `buffer_released`), que só então desenha o próximo.
 //!
-//! Primeiro passo: o quadro é copiado para um `Pixmap` (CPU) e desenhado no `Canvas` do
-//! glove-ui. O caminho rápido (o buffer DMA-BUF numa `wl_subsurface`, sem cópia) pede
-//! `zwp_linux_dmabuf_v1` e subsuperfícies no glove-ui (docs/PORTE-WPE.md, 3.2).
+//! - [`GloveToplevel`] (subclasse de `WPEToplevel`): a janela, para o motor. Todas as
+//!   páginas ficam nela (`max-views` sem limite), e a tela cheia que uma página pede vai
+//!   para a janela do glove-ui.
+//! - [`GloveIme`]: o método de entrada, vazio (o Glove não tem `zwp_text_input_v3`).
+//!
+//! Dois caminhos para o quadro: com a GPU (o compositor deu placa e formatos), o buffer
+//! DMA-BUF vai para a subsuperfície da página sem cópia (`gpu.rs`, docs/PORTE-WPE.md 3.4);
+//! sem ela, o quadro da memória comum (SHM) é copiado para um `Pixmap` e desenhado no
+//! `Canvas` do glove-ui.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::CStr;

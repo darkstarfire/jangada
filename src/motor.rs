@@ -998,8 +998,7 @@ fn ligar(p: &Shared, view: &WebView) {
             let Some(n) = d.downcast_ref::<NavigationPolicyDecision>() else { return false };
             // (No WPE os métodos da ação pedem `&mut`.)
             #[allow(unused_mut)]
-            #[allow(unused_mut)]
-        let Some(mut acao) = n.navigation_action() else { return false };
+            let Some(mut acao) = n.navigation_action() else { return false };
             let url = acao.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
             // Um link magnet: o torrent vai para o ajudante (a página fica onde está).
             if url.starts_with("magnet:") {
