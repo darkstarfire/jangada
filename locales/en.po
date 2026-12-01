@@ -855,3 +855,9 @@ msgstr "Clear Recent Searches"
 
 msgid "Ligue as Ferramentas do Desenvolvedor nas Preferências e reabra a Jangada."
 msgstr "Turn on the Developer Tools in Preferences and reopen Jangada."
+
+msgid "Pesquisas recentes"
+msgstr "Recent searches"
+
+msgid "Mudar para aba"
+msgstr "Switch to tab"

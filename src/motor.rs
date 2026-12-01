@@ -445,7 +445,9 @@ pub fn iniciar(privada: bool, dados: &Path, aj: &crate::ajustes::Ajustes) {
     // Os sites veem o Safari (o motor é o mesmo): mandam a versão completa deles, e os que
     // conferem a versão do navegador (WhatsApp Web, bancos) aceitam. O WebKit ainda corrige
     // por site o que algum site exigir (as "quirks" ligadas acima).
-    ajustes.set_user_agent(Some(AGENTE));
+    // JANGADA_USER_AGENT: another identification (to test how a site treats it).
+    let agente = std::env::var("JANGADA_USER_AGENT").unwrap_or_else(|_| AGENTE.to_string());
+    ajustes.set_user_agent(Some(&agente));
     let escuro = aj.escuro_nas_paginas.then(|| UserStyleSheet::new(ESCURO, UserContentInjectedFrames::AllFrames, UserStyleLevel::User, &[], &[]));
     MOTOR.with(|m| *m.borrow_mut() = Some(Motor { sessao, ajustes, filtros: Vec::new(), escuro }));
     aplicar_cookies(crate::ajustes::COOKIES_TERCEIROS.load(std::sync::atomic::Ordering::Relaxed));
