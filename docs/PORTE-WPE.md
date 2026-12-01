@@ -1,0 +1,356 @@
+# O porte da Jangada para o WPE WebKit
+
+Estado: **em andamento** (branch `port/wpe-webkit`). O motor oficial continua sendo o
+WebKitGTK 6.0; o WPE entra atrás da feature `motor-wpe`, num binário à parte
+(`jangada-wpe`), até poder substituir o motor da janela principal.
+
+Por que o WPE: a Jangada roda só em Wayland, e o WebKitGTK traz junto o GTK 4 inteiro (a
+janela do glove-ui vira uma janela do GTK, a página é um widget do GTK, a entrada passa
+pelos controladores do GTK). O WPE WebKit 2.40+ tem a **WPE Platform API**: o próprio app
+diz ao motor onde a página aparece (uma `WPEDisplay`/`WPEView` dele) e recebe os quadros
+prontos (`WPEBuffer`). Com isso a página entra na janela Wayland do glove-ui sem GTK.
+
+---
+
+## 1. Auditoria da Jangada
+
+### 1.1 Dependências do motor (`Cargo.toml`, `Cargo.lock`)
+
+| Crate | Versão | Para quê |
+|---|---|---|
+| `webkit6` | 0.6 (feature `v2_42`) | WebKitGTK 6.0: `WebView`, `NetworkSession`, `Settings`, `UserContentManager`… |
+| `glove-ui` (feature `gtk`) | 0.2.84 (submódulo `ui/`) | a janela GTK 4 com o desenho do Glove e o `NativeHost` |
+| `gtk4` 0.11 / `glib` 0.22.11 / `gio` 0.22.11 | (do glove-ui e do webkit6) | ciclo de eventos, `gdk::Texture`, controladores, impressão |
+| `soup` (via `webkit6::soup`) | 3.x | `Cookie` e `SameSitePolicy` na importação de cookies |
+
+O ambiente tem o WebKitGTK **2.54.3** (`pkg-config --modversion webkitgtk-6.0`), GStreamer
+1.28.8, wayland-client 1.26.0, libsoup 3.8.1 e epoxy 1.5.10. **Não tem o WPE**: não há
+`wpe-webkit-2.0`, `wpe-platform-2.0` nem `libwpe` no pkg-config, nem GIR do WebKit
+(só as do GStreamer e do Soup em `/usr/share/gir-1.0`).
+
+### 1.2 O motor (`src/motor.rs`, 1693 linhas)
+
+Estado global (`thread_local!`): `MOTOR: Option<Motor { sessao: NetworkSession, ajustes:
+Settings, filtros: Vec<UserContentFilter>, escuro: Option<UserStyleSheet> }>`, `NOVAS_ABAS`,
+`AVISOS`, `DOWNLOADS`, `COPIAR_IMAGEM`, `INICIO` (scripts `document_start` por
+`WeakRef<WebView>`), `IMPRIMIR`, `PERMISSOES`, `ABAS`, `ORDEM`, `PERMITIDAS`,
+`CLIQUE_NA_PAGINA`, `GOOGLE`, `ABRIR_TORRENTS`.
+
+A aba é `Pagina { view: WebView, … }` (`pub type Shared = Rc<RefCell<Pagina>>`). Os sinais
+escrevem na `Pagina` e chamam `glove_ui::redraw_soon()`; a janela lê no quadro seguinte.
+
+**Inicialização (`iniciar`)**
+- `NetworkSession::new(dados, cache)` / `new_ephemeral()` (janela privada);
+  `cookie_manager().set_persistent_storage(…, CookiePersistentStorage::Sqlite)`;
+  `website_data_manager().set_favicons_enabled(true)`;
+  `connect_download_started` → `novo_download`.
+- `WebContext::default()`: `security_manager().register_uri_scheme_as_secure/
+  as_cors_enabled(ESQUEMA)`, `register_uri_scheme("jangada-extension", servir_extensao)`,
+  `set_cache_model(WebBrowser)`, `set_spell_checking_enabled/languages(["pt_BR","en_US"])`.
+- `Settings`: `set_hardware_acceleration_policy(Always|Never)` (`JANGADA_NO_GPU`),
+  `enable_developer_extras`, `enable_smooth_scrolling`,
+  `enable_back_forward_navigation_gestures`, `javascript_can_open_windows_automatically
+  (false)`, `enable_media_stream`, `enable_webrtc`, `enable_mediasource`,
+  `enable_encrypted_media`, `media_playback_requires_user_gesture(false)`,
+  `enable_site_specific_quirks`, `set_user_agent(AGENTE)`; feature flags por
+  `Settings::all_features()` / `set_feature_enabled` (`AggressiveTileRetention`,
+  `JANGADA_FEATURES`, `JANGADA_SYNC_SCROLL`, `JANGADA_LIST_FEATURES`).
+- `aplicar_cookies`: `CookieAcceptPolicy::{NoThirdParty, Always}`, `set_itp_enabled(false)`.
+
+**Conteúdo e scripts (`conteudo`, `extensoes_no_inicio`, `scripts_das_extensoes`,
+`preparar_pagina_de_extensao`, `janelinha`)**
+- `UserContentManager::register_script_message_handler(MUNDO="jangada", Some(MUNDO))`
+  e `connect_script_message_received` (mundo da Jangada, um mundo por extensão,
+  `CANAL_PAGINAS` das páginas de extensão); `unregister_script_message_handler`.
+- `UserScript::new` / `UserScript::for_world` (`TopFrame`/`AllFrames`, `Start`/`End`):
+  `NAO_RASTREAR`, `PRONTO`/`MOUSE_PRESO`, `COR_DE_FUNDO`, a API das extensões,
+  `ponte::MEDIR_POPUP`; `remove_script`.
+- `UserStyleSheet` (modo escuro, `UserStyleLevel::User`).
+- `UserContentFilter` (escudos, `add_filter`/`remove_all_filters` por site).
+- `evaluate_javascript(js, Some(mundo), Some(url), None, cb)` (senhas, extensões,
+  seleção do menu de contexto).
+- `set_cors_allowlist` (hosts das extensões).
+
+**Sinais da `WebView` (`ligar`)**: `title`, `uri`, `is-loading`,
+`estimated-load-progress`, `favicon` (`gdk::Texture::download`, BGRA→RGBA),
+`mouse-target-changed` (link sob o mouse, com espera de 120 ms), `context-menu`
+(`HitTestResult`; o menu é o da Jangada), `script-dialog` (`ScriptDialogType`,
+`confirm_set_confirmed`, `prompt_get_default_text`), `permission-request`
+(`UserMediaPermissionRequest` + `user_media_permission_is_for_{audio,video,display}_device`,
+`GeolocationPermissionRequest`, `NotificationPermissionRequest`,
+`PointerLockPermissionRequest`), `close`, `create` (`NavigationAction`, `related_view`,
+bloqueio de pop-ups), `decide-policy` (`PolicyDecisionType::{NavigationAction,
+NewWindowAction, Response}`, `ResponsePolicyDecision::is_mime_type_supported` → `download`,
+`magnet:` → torrent, guarda do `jangada-extension://`, botão do meio/Ctrl → aba por trás,
+`gdk::ModifierType` sobre `acao.modifiers()`), `load-changed` (`LoadEvent::Started`),
+`load-failed` (`NetworkError::Cancelled`, `PolicyError::FrameLoadInterruptedByPolicyChange`),
+`enter/leave-fullscreen`, `show-notification`, `web-process-terminated`,
+`FindController::{counted-matches, found-text, failed-to-find-text}`.
+
+**GTK direto na página**: `gtk::EventControllerMotion` (posição do mouse, fase Capture),
+`gtk::EventControllerLegacy` (clique fecha a janelinha), `gtk::EventControllerKey` (Esc na
+janelinha), `set_hexpand/vexpand`, `view.set_background_color(gdk::RGBA)`,
+`gtk::DropTarget` em `arquivos::ligar_soltar` (arquivos soltos viram eventos JS).
+
+**Downloads (`novo_download`, `copiar_download`, `baixar_url`, `tentar_de_novo`…)**:
+`Download::{decide-destination, received-data, finished, failed}`,
+`set_destination`, `cancel`, `NetworkSession::download_uri`; lista em JSON.
+
+**Outros**: `PrintOperation` + `gtk::PrintSettings`/`PageSetup` (PDF e imprimir),
+`CookieManager::add_cookie` com `soup::Cookie` (importar), `WebsiteDataManager::clear
+(WebsiteDataTypes::ALL)`, `terminate_web_process` + `run_dispose` (fechar aba),
+`inspector().show()` (ferramentas do desenvolvedor), `main_resource().data()` (código-fonte),
+`set_zoom_level`, `webkit6::functions::{major,minor,micro}_version` (janela Sobre).
+
+### 1.3 O núcleo e os outros módulos
+
+Contagem das referências diretas (`grep`):
+
+| Módulo | `webkit6` | `gtk/gdk/glib/gio` | `motor::` | `WebView` |
+|---|---:|---:|---:|---:|
+| `main.rs` (4219 l.) | 5 | 11 | 57 | 4 |
+| `motor.rs` | 23 | 40 | — | 29 |
+| `ponte.rs` (API das extensões) | 2 | 7 | 15 | 11 |
+| `arquivos.rs` (soltar arquivos) | 2 | 21 | 0 | 6 |
+| `escudos.rs` (adblock → filtros) | 7 | 11 | 2 | 0 |
+| `senhas.rs`, `ajustes.rs` | 0 | ≤2 | 1 | 0 |
+| `extensoes.rs`, `chaveiro.rs`, `importar.rs`, `torrent.rs`, `inicio.rs` | 0 | ≤1 | 0 | 0 |
+
+- `main.rs` guarda `host: Option<glove_ui::NativeHost>` e põe cada `WebView` nele
+  (`NativeHost::place/remove`, `ui.native_host()`), usa `p.view.set_zoom_level`,
+  `terminate_web_process`, `has_focus`, `webkit6::ScriptDialog` no estado do diálogo e
+  `webkit6::gio::File::for_path`. Todo o resto passa por funções do `motor`.
+- `ponte.rs` (`Origem::{Conteudo, Pagina}{ view: WebView, … }`, `POPUP`) devolve respostas
+  às extensões com `evaluate_javascript` no mundo delas.
+- `escudos.rs` compila as listas (crate `adblock` → formato do Safari) com
+  `UserContentFilterStore::{new, load, save}`: igual no WPE.
+- `extensoes.rs`, `chaveiro.rs` (zbus/Secret Service), `importar.rs`, `torrent.rs`
+  (librqbit num processo à parte), `inicio.rs`: **independentes do motor**.
+
+### 1.4 O glove-ui (submódulo `ui/`, v0.2.84)
+
+Dois backends, escolhidos pela feature `gtk` do crate `glove-ui`:
+
+- **`platform.rs` (Wayland puro, padrão)**: smithay-client-toolkit 0.21 + calloop.
+  `xdg_toplevel`/`xdg_popup`, `wl_shm` (`SlotPool`), escala fracionada
+  (`wp_fractional_scale_v1` + `wp_viewporter`), teclado (`KeyboardHandler`, keysym →
+  `KeyPress { key, combo }` + texto), ponteiro (`PointerHandler`, `Axis.absolute` →
+  `Input.scroll/scroll_x`), cursores por nome (`Ui::set_cursor`), área de transferência e
+  arrastar arquivos (`wl_data_device`). **Não tem**: `wl_subsurface`, `zwp_linux_dmabuf_v1`,
+  `wl_touch`, `zwp_text_input_v3`, nem eventos crus de tecla solta. Ganchos para o app:
+  `App::{tick, on_tick, tick_redraw, watch_fd, fd_ready_on}`, `Ui::watch_fd`,
+  `glove_ui::run`.
+- **`gtk_platform.rs` (feature `gtk`, o da Jangada hoje)**: cada janela é uma
+  `gtk::Window`; o desenho do kit vira texturas em faixas (`Pintura`), e embaixo fica o
+  `NativeHost` onde vão os widgets do sistema; `Canvas::clear_rect` abre o buraco por onde
+  a página aparece e recebe a entrada direto do GTK. `redraw_soon()` acorda a janela de
+  fora do kit.
+
+O que o app vê da entrada (`ui::Input`, `Ui::{pointer, mouse_pressed, mouse_released,
+mouse_down, click_count, scroll_in, scroll_x_in, right_clicked, middle_button, keys, typed,
+native_focus}`) é **de alto nível**: posição, botões do quadro, rolagem acumulada, teclas
+especiais já formatadas e o texto digitado. Para o WPE isso basta num primeiro passo
+(veja 3.2), mas teclas soltas, códigos de hardware, toque e IME pedem um gancho novo no
+glove-ui.
+
+Desenho: `Ui.c: &mut Canvas` (`glove_paint::draw::Canvas` sobre `tiny_skia::Pixmap`,
+pré-multiplicado), `Canvas::blit_pixmap(&Pixmap, x, y)` copia pixels prontos.
+
+### 1.5 Build, CI e pacotes
+
+- `preparar.sh`: exige `pkg-config --exists webkitgtk-6.0`, `cargo build --release`, grava
+  o `SOURCE` com a versão do WebKitGTK.
+- `ci/arch.sh`, `ci/fedora.sh`, `.github/workflows/release.yml`: pacotes de
+  desenvolvimento do WebKitGTK 6.0 + GTK 4.
+- `ci/motor-slackware.sh`: compila o **WebKitGTK 2.54.3** (`-DPORT=GTK -DUSE_GTK4=ON`,
+  conferido por SHA-256) em `/usr/lib/jangada/motor`, com metade dos núcleos;
+  `ci/slackware.sh` aponta o pkg-config para lá. `.github/workflows/slackware.yml` guarda o
+  motor em cache por versão.
+- `debian/control`, `empacotar-arch.sh`, `empacotar-rpm.sh`, `empacotar-slackware.sh`:
+  dependem de `libwebkitgtk-6.0-4`/`webkitgtk-6.0`/`webkitgtk6.0` e `gtk4`.
+
+Para o WPE: o mesmo `motor-slackware.sh` serve com `-DPORT=WPE -DENABLE_WPE_PLATFORM=ON
+-DENABLE_WPE_PLATFORM_WAYLAND=OFF -DENABLE_WPE_PLATFORM_DRM=OFF -DENABLE_WPE_PLATFORM_HEADLESS=OFF`
+(a plataforma é a da Jangada) e sem `-DUSE_GTK4`; os pacotes passam a depender de
+`wpewebkit` (Arch), `wpewebkit` / `wpewebkit-devel` (Fedora 41+), `libwpewebkit-2.0-1`
+(Debian/Ubuntu recentes). **Ainda não alterado**: só quando o binário WPE virar o principal.
+
+---
+
+## 2. O WPE WebKit e o ecossistema Rust
+
+### 2.1 Versão e API
+
+- O WPE segue as mesmas versões do WebKitGTK; o alvo é o **2.54.3** (o mesmo motor que a
+  Jangada já compila no Slackware). pkg-config: `wpe-webkit-2.0` (WebKit),
+  `wpe-platform-2.0` (WPE Platform); o JavaScriptCore vem dentro do `wpe-webkit-2.0`
+  (o `wpe-jsc-sys` pede esse mesmo nome).
+- **WPE Platform API** (`wpe/wpe-platform.h`): `WPEDisplay` (conexão com o sistema:
+  formatos de buffer, DRM, teclado, telas, área de transferência), `WPEView` (a superfície
+  de uma página: tamanho, escala, foco, mapeada/visível, `render_buffer`, eventos),
+  `WPEToplevel` (a janela; opcional), `WPEBuffer{DMABuf,SHM}`, `WPEEvent` (ponteiro,
+  rolagem, teclado, toque), `WPEKeymap`, `WPEInputMethodContext`, `WPEClipboard`,
+  `WPEScreen`, `WPEGestureController`. Plataformas prontas: Wayland, DRM, Headless — mas
+  a de Wayland cria **a própria** janela xdg; para entrar na janela do glove-ui a Jangada
+  implementa a dela (subclasses de `WPEDisplay` e `WPEView`).
+- **WebKit** (`wpe/webkit.h`, mesma API do WebKitGTK, prefixo `webkit_`): `WebKitWebView`
+  (`display`, `wpe_view`), `WebKitSettings`, `WebKitUserContentManager`,
+  `WebKitNetworkSession`, `WebKitDownload`, `WebKitURISchemeRequest`,
+  `WebKitUserContentFilterStore`, `WebKitFindController`, JavaScriptCore (`JSCValue`).
+
+### 2.2 Crates
+
+No crates.io (baixadas em `~/.cargo/registry`, lidas para este relatório), todas
+**2.54.3**, glib/gio **0.22** (as mesmas da Jangada hoje):
+
+| Crate | O que é | Sistema |
+|---|---|---|
+| `wpe-webkit` / `wpe-webkit-sys` | WebKit (WebView, Settings, …) | `wpe-webkit-2.0 >= 2.54` |
+| `wpe-platform` / `wpe-platform-sys` | WPE Platform, com **subclasses** de `Display`, `View`, `Toplevel`, `InputMethodContext` | `wpe-platform-2.0 >= 2` |
+| `wpe-jsc` (reexportado como `wpe_webkit` → `wpe_java_script_core`) | JavaScriptCore (`Value` das mensagens) | `wpe-webkit-2.0` |
+| `soup3` 0.9 (o `soup` da `wpe-webkit`) | libsoup 3 (cookies) | `libsoup-3.0` |
+
+Os `-sys` usam `system-deps` 9: sem a biblioteca, o build script para. Para **conferir os
+tipos sem o WPE instalado** (o que este ambiente faz), o `system-deps` aceita pular o
+pkg-config (o `cargo check` não liga nada):
+
+```sh
+SYSTEM_DEPS_WPE_WEBKIT_2_0_NO_PKG_CONFIG=1 SYSTEM_DEPS_WPE_PLATFORM_2_0_NO_PKG_CONFIG=1 \
+  cargo check -j $(( $(nproc) / 2 )) --no-default-features --features motor-wpe --bin jangada-wpe
+```
+
+Cuidados encontrados lendo as crates:
+- `DisplayImpl::create_view(&self) -> &View`: o C espera a posse (transfer full) e a crate
+  passa uma referência emprestada. A Jangada entrega uma referência que nunca solta
+  (vazada de propósito, 8 bytes por aba), que é a que o motor recebe.
+- `DisplayImpl::device_node()` é obrigatório (vira `wpe_drm_device_new`): sem placa, a
+  Jangada devolve o nó que existir (`JANGADA_WPE_DRM`, `/dev/dri/renderD128`).
+- `DisplayImpl` desliga `get_egl_display`, `get_keymap`, `get_screen`: sem tela
+  declarada o motor usa 60 Hz e escala 1; sem keymap, só o `keyval` dos eventos vale.
+- `WebView::connect_create` exige devolver uma `WebView` (não `Option`): para recusar
+  uma janela é preciso a ffi direto (ou ignorar no `decide-policy`, NewWindowAction).
+- `Buffer::import_to_pixels()` funciona para SHM e DMA-BUF (o motor faz o mapeamento):
+  caminho simples e lento, bom para o primeiro passo.
+
+GStreamer (áudio/vídeo/WebRTC): o WPE usa o mesmo GStreamer 1.x do WebKitGTK; com a
+plataforma própria o vídeo vai no mesmo quadro (sem `waylandsink`). Dependências gráficas:
+libepoxy, libgbm/libdrm (DMA-BUF), libxkbcommon, Skia (embutido no WebKit 2.46+).
+
+### 2.3 Equivalência WebKitGTK → WPE WebKit
+
+✅ direto (mesma API, outro crate) · 🔧 adaptação · ⚠️ lacuna/risco
+
+| Funcionalidade da Jangada | WebKitGTK (`webkit6`) | WPE (`wpe-webkit`/`wpe-platform`) | |
+|---|---|---|---|
+| Sessão, cookies SQLite, sessão privada | `NetworkSession::new/new_ephemeral`, `CookieManager` | iguais | ✅ |
+| Cookies importados | `add_cookie(soup::Cookie)` | igual (`soup` 0.9) | ✅ |
+| Prevenção de rastreamento | `set_itp_enabled(false)` | igual | ✅ |
+| Esquema `jangada-extension://` | `WebContext::register_uri_scheme`, `SecurityManager` | iguais | ✅ |
+| Cache, corretor ortográfico | `set_cache_model`, `set_spell_checking_*` | iguais | ✅ |
+| Ajustes (mídia, WebRTC, MSE, EME, quirks, UA, devtools, rolagem suave) | `Settings::set_*` | iguais | ✅ |
+| Feature flags | `Settings::all_features/set_feature_enabled` | iguais | ✅ |
+| Aceleração por GPU | `set_hardware_acceleration_policy` | não existe: depende da `WPEDisplay` (DRM/EGL ou SHM) | 🔧 |
+| Gestos de voltar/avançar | `set_enable_back_forward_navigation_gestures` | não existe: `WPEGestureController` ou a própria Jangada | 🔧 |
+| Scripts, mundos isolados, mensagens | `UserContentManager`, `UserScript::for_world`, `script-message-received` (`javascriptcore::Value`) | iguais (`wpe_java_script_core::Value`) | ✅ |
+| Estilos (modo escuro) | `UserStyleSheet` | igual | ✅ |
+| Escudos | `UserContentFilterStore`, `add_filter` | iguais | ✅ |
+| `evaluate_javascript` em mundo | igual | igual | ✅ |
+| CORS das extensões | `set_cors_allowlist` | igual | ✅ |
+| Título, endereço, carregando, progresso | `notify::*` | iguais | ✅ |
+| Favicon | `favicon` → `gdk::Texture` | não há `favicon`: `page-icons` (`ImageList` de `wpe_webkit::Image` com bytes) ou `FaviconDatabase` | 🔧 |
+| Link sob o mouse, menu de contexto | `mouse-target-changed`, `context-menu` + `HitTestResult` | iguais | ✅ |
+| Posição do mouse para o menu | `gtk::EventControllerMotion` | a Jangada já sabe (ela manda os eventos) | 🔧 (mais simples) |
+| Diálogos JS | `script-dialog` | igual | ✅ |
+| Permissões | `permission-request` + tipos | iguais | ✅ |
+| Janelas novas / pop-ups | `create` → `Option<Widget>` | `create` → `WebView` (crate não deixa recusar) | ⚠️ |
+| Políticas (download por MIME, magnet, Ctrl/meio) | `decide-policy` | igual; modificadores são `wpe_platform::Modifiers` e não `gdk::ModifierType` | 🔧 |
+| Erros de carga, processo caído | `load-failed`, `web-process-terminated` | iguais | ✅ |
+| Tela cheia | `enter/leave-fullscreen` | iguais + `WPEToplevel` (a Jangada esconde as barras) | 🔧 |
+| Notificações | `show-notification` | igual | ✅ |
+| Buscar na página | `FindController` | igual | ✅ |
+| Downloads | `Download` + sinais | iguais | ✅ |
+| Copiar imagem | `gdk::Texture::from_filename` + clipboard GTK | decodificar com o glove-ui (`zune-jpeg`, `image-webp`, PNG) + `wl_data_device` | 🔧 |
+| Imprimir / salvar PDF | `PrintOperation` + `gtk::PrintSettings` | **não existe no WPE** | ⚠️ (alternativa: `glove_ui::print` sobre `snapshot`, ou `window.print()` desligado) |
+| Ferramentas do desenvolvedor | `inspector().show()` | `toggle_inspector()` + inspetor remoto (`WEBKIT_INSPECTOR_HTTP_SERVER`) | 🔧 |
+| Código-fonte | `main_resource().data()` | igual | ✅ |
+| Zoom | `set_zoom_level` | igual | ✅ |
+| Cor de fundo enquanto pinta | `set_background_color(gdk::RGBA)` | `set_background_color(wpe_webkit::Color)` | 🔧 |
+| Fechar aba | `terminate_web_process` + `run_dispose` | `terminate_web_process` + soltar a `WebView` | ✅ |
+| **Página na janela** | widget no `NativeHost` (GTK compõe) | `WPEView` da Jangada: `render_buffer` entrega o quadro; a Jangada o põe na janela (cópia no `Canvas` agora; `wl_subsurface` + `zwp_linux_dmabuf_v1` depois) | 🔧 (o centro do porte) |
+| **Entrada na página** | o GTK entrega direto | a Jangada cria `WPEEvent`s (ponteiro, rolagem, teclado, toque) a partir do glove-ui | 🔧 / ⚠️ (o `Ui` não tem tecla solta, keycode nem toque) |
+| Cursor da página | o GTK troca | `ViewImpl::set_cursor_from_name` → `Ui::set_cursor` | 🔧 |
+| Arrastar arquivos para a página | `gtk::DropTarget` + JS | `wl_data_device` do glove-ui + o mesmo JS de `arquivos.rs` | 🔧 |
+| IME (acentos compostos, CJK) | GTK IM | `WPEInputMethodContext` + `zwp_text_input_v3` (faltam no glove-ui) | ⚠️ |
+| Área de transferência da página | GTK | `WPEClipboard` da `WPEDisplay` ↔ `wl_data_device` | ⚠️ (não ligado ainda) |
+| Ciclo de eventos | o do GTK (GLib) | o WPE precisa do `GMainContext`; o glove-ui Wayland usa calloop | 🔧 (veja 3.3) |
+| Versão do motor (Sobre) | `webkit6::functions::*_version` | `wpe_webkit::functions::*_version` | ✅ |
+
+---
+
+## 3. A arquitetura do porte
+
+### 3.1 A fronteira do motor
+
+- `src/motor_comum.rs`: o que não depende do motor (compilado nos dois binários):
+  `Dialogo`, `Contexto`, os eventos de uma aba e o contrato `Aba` (carregar, voltar,
+  avançar, recarregar, parar, zoom, executar script, estado). O `motor.rs` (WebKitGTK)
+  reexporta os tipos e implementa `Aba` para `webkit6::WebView`; o backend WPE a
+  implementa para a aba dele. A migração do `main.rs` para o contrato é gradual: cada uso
+  direto de `p.view.*` que passa a chamar o `Aba` é um passo que compila nos dois.
+- Features do `Cargo.toml`: `motor-gtk` (padrão: `webkit6` + `glove-ui/gtk`, binário
+  `jangada`) e `motor-wpe` (`wpe-webkit` + `wpe-platform` + `glib`, glove-ui **sem** GTK,
+  binário `jangada-wpe`). O `cargo build` de sempre não muda.
+
+### 3.2 O primeiro corte vertical (`src/wpe/`)
+
+- `plataforma.rs`: `GloveDisplay` (subclasse de `wpe_platform::Display`) e `GloveView`
+  (subclasse de `wpe_platform::View`). `render_buffer` guarda o `Buffer`, avisa a janela
+  (`glove_ui` acorda pelo `tick`), e a janela converte (`import_to_pixels`) para um
+  `Pixmap`, desenha e devolve (`buffer_rendered` + `buffer_released`), que libera o
+  quadro seguinte do motor.
+- `aba.rs`: a `WebView` com `display(&GloveDisplay)`, sessão, ajustes e sinais (título,
+  endereço, carregando, progresso) num estado lido pela janela.
+- `entrada.rs`: `ui::Input` → `wpe_platform::Event` (movimento, botões 1/2/3 com contagem
+  de cliques, rolagem precisa, teclas especiais e texto digitado como keysyms).
+- `main.rs`: uma janela do glove-ui (Wayland puro) com a barra de endereço e a página
+  embaixo; tamanho e escala da área viram `View::resized` / escala.
+
+### 3.3 O ciclo de eventos
+
+O WPE despacha tudo pelo `GMainContext` padrão; o glove-ui Wayland dorme no calloop. Neste
+primeiro corte a Jangada gira o contexto da GLib no `App::on_tick` (`iteration(false)` até
+esvaziar) com uma batida de 8 ms enquanto houver página e 250 ms parada. Funciona, mas
+gasta um pouco de CPU parado. O certo é o glove-ui aceitar uma fonte de fora: o
+`EventLoop` do calloop tem um único fd (epoll), que entra na GLib com
+`glib::unix_fd_add_local` e a GLib vira o laço principal (ou o contrário, com
+`g_main_context_query` + `Generic` no calloop). É uma mudança no `ui/`, fora deste passo.
+
+---
+
+## 4. Estado
+
+Veja o fim do arquivo (atualizado a cada passo).
+
+### O que compila
+- `cargo check` (padrão, WebKitGTK): igual a antes.
+- `cargo check --no-default-features --features motor-wpe --bin jangada-wpe`, com o
+  `system-deps` pulando o pkg-config (2.2): confere tipos e chamadas contra as crates
+  2.54.3. **Não liga** sem a biblioteca instalada.
+
+### O que é esboço
+- Sem testar de verdade: o WPE não está instalado nesta máquina.
+- Quadro copiado para o `Canvas` (CPU) em vez de subsuperfície DMA-BUF.
+- Teclado por keysym sem keycode de hardware e sem tecla solta; sem toque; sem IME.
+- Sem abas, downloads, extensões, escudos, senhas, menu de contexto nem diálogos no binário
+  WPE: tudo isso já existe no `motor.rs` e passa para o WPE quase igual (tabela 2.3).
+
+### Próximos passos
+1. Instalar ou compilar o WPE 2.54.3 (`-DPORT=WPE -DENABLE_WPE_PLATFORM=ON`) e rodar o
+   `jangada-wpe`: conferir se o motor entrega SHM sem EGL e se o `device_node` basta.
+2. glove-ui: fonte de eventos de fora (3.3) e um gancho de entrada crua (tecla
+   apertada/solta com keycode e keysym, toque, `wl_pointer.axis_source`).
+3. glove-ui: `wl_subsurface` + `zwp_linux_dmabuf_v1` para a página (sem cópia).
+4. Passar o `motor.rs` inteiro para o `Aba`/`motor_comum` e escrever `motor_wpe.rs` com
+   os mesmos sinais (a maioria é troca de crate, tabela 2.3).
+5. Lacunas: imprimir, IME, área de transferência da página, recusar janelas no `create`.
+6. CI e pacotes com o motor WPE (1.5).
