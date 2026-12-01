@@ -20,6 +20,7 @@ O resumo:
 | 2: a janela do navegador inteira no WPE | **Feita** (falta a conferência com a mão) | ver 2.1 |
 | 3: entrada e laço de eventos | **Feita**, menos IME e toque (o Glove não oferece) | ver 3.1 |
 | 4: lacunas do WPE | **Feita**: imprimir/PDF e copiar imagem; inspetor parcial (o sandbox) | ver 4.1 |
+| 5: desempenho | **Parcial**: release medido na carga; rolagem, vídeo e WebRTC pedem a tela acesa | ver 5.1 |
 
 ### 0.1 Fase 0
 - `src/wpe/entrada.rs`: sem a escala (coordenadas e rolagem em pontos, como a plataforma
@@ -112,6 +113,32 @@ O resumo:
 - **Copiar imagem**: o arquivo da imagem vai para a área de transferência do glove-ui
   (`ui.copy_files`), que oferece a imagem em PNG e o arquivo.
 - Testes: WPE 45 (+4 do PDF), GTK 33.
+
+### 5.1 Fase 5
+- Build release do WPE (`--release --target-dir target/wpe`, para não sobrescrever o
+  release do GTK que os pacotes usam): sem avisos, 9 min 39 s com metade dos núcleos,
+  binário de 21 MB.
+- Medido (tela apagada: sem quadros, só o que não depende do compositor), carregando
+  `pt.wikipedia.org/wiki/Jangada`, a árvore toda de processos nos 10 primeiros segundos:
+
+  | build | CPU na carga | depois de 12 s |
+  |---|---|---|
+  | release | 5,8 s de CPU | Jangada 0; `WPEWebProcess` 2 ms/s |
+  | depuração | 8,0 s de CPU | (igual: o motor é o do sistema) |
+
+- `ci/medir-wpe.sh URL [SEGUNDOS]`: a medida para a sessão com a tela acesa (GPU contra
+  SHM, CPU por processo e quadros/s, perfil temporário). **Pendente** (precisa da tela):
+  rolagem em página real, vídeo 1080p, WebRTC.
+- `WPEScreen`: a tela daqui é 1920×1080 a 59,999 Hz; sem tela declarada o WebKit usa o
+  temporizador de 60 Hz, a mesma taxa. O ganho de verdade seria um `WPEScreenSyncObserver`
+  no ritmo do `frame` do compositor (sem ele, o `WPEScreen` só repetiria os 60 Hz): fica
+  para depois.
+- Sincronização explícita: o Glove não tem `wp_linux_drm_syncobj_v1` nem
+  `zwp_linux_explicit_synchronization_v1` (`wayland-info`); a implícita do DMA-BUF segue.
+  **Bloqueio externo.**
+- O `failed` do DMA-BUF continua sem acontecer aqui (o compositor aceita os formatos que
+  oferece): o caminho escrito devolve o buffer ao motor e avisa no log; forçar a recusa
+  arrisca um erro de protocolo que derruba a conexão do glove-ui, então não foi provocado.
 
 ## 1. Estado do Git
 
