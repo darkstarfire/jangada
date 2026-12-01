@@ -1038,6 +1038,9 @@ fn ligar(p: &Shared, view: &WebView) {
     {
         let c = com_pagina.clone();
         view.connect_load_changed(move |v, ev| {
+            if std::env::var_os("JANGADA_DEBUG").is_some() {
+                eprintln!("jangada: {ev:?} {}", v.uri().unwrap_or_default());
+            }
             if ev == LoadEvent::Started {
                 let u = v.uri().map(|u| u.to_string()).unwrap_or_default();
                 // Os escudos do site (ligados ou não nele) antes de a página pedir o resto.

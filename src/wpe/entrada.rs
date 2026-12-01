@@ -9,11 +9,14 @@
 
 use std::time::Instant;
 
-use glove_ui::{Rect, Ui, ui::Key};
+use glove_ui::ui::{Key, RawKey, RawKeyState};
+use glove_ui::{Rect, Ui};
 use wpe_platform::{Event, EventType, InputSource, Modifiers, View, ViewExt};
 
 /// O que já foi mandado para a página (para mandar só o que mudou).
 pub struct Entrada {
+    /// As teclas apertadas que a Jangada usou como atalho: a tecla solta também não vai.
+    engolidas: Vec<u32>,
     inicio: Instant,
     dentro: bool,
     pos: (f32, f32),
@@ -22,7 +25,7 @@ pub struct Entrada {
 
 impl Default for Entrada {
     fn default() -> Self {
-        Entrada { inicio: Instant::now(), dentro: false, pos: (-1.0, -1.0), meio: false }
+        Entrada { engolidas: Vec::new(), inicio: Instant::now(), dentro: false, pos: (-1.0, -1.0), meio: false }
     }
 }
 
@@ -63,6 +66,7 @@ impl Entrada {
         let (x, y) = na_pagina((mx, my), area);
         let nenhum = Modifiers::empty();
         let fonte = InputSource::Mouse;
+        let rolagem_fonte = if ui.scroll_from_touchpad() { InputSource::Touchpad } else { InputSource::Mouse };
 
         if dentro != self.dentro {
             let tipo = if dentro { EventType::PointerEnter } else { EventType::PointerLeave };
@@ -103,10 +107,28 @@ impl Entrada {
             let (rx, ry) = (ui.scroll_x_in(area), ui.scroll_in(area));
             if rx != 0.0 || ry != 0.0 {
                 let (dx, dy) = rolagem(rx, ry);
-                view.event(&Event::scroll_new(view, fonte, t, nenhum, dx, dy, true, false, x, y));
+                view.event(&Event::scroll_new(view, rolagem_fonte, t, nenhum, dx, dy, true, false, x, y));
             }
         }
 
+        // As teclas como o teclado as mandou (o backend Wayland do glove-ui): apertar,
+        // repetir e soltar, com o código do teclado.
+        if teclado && !ui.raw_keys().is_empty() {
+            let m = ui.mods();
+            let mut mods = Modifiers::empty();
+            for (on, f) in [(m.ctrl, Modifiers::KEYBOARD_CONTROL), (m.shift, Modifiers::KEYBOARD_SHIFT), (m.alt, Modifiers::KEYBOARD_ALT), (m.logo, Modifiers::KEYBOARD_META)] {
+                if on {
+                    mods |= f;
+                }
+            }
+            for k in ui.raw_keys() {
+                match self.crua(k, usadas, mods) {
+                    Some((tipo, sym)) => view.event(&Event::keyboard_new(tipo, view, InputSource::Keyboard, t, mods, k.keycode + 8, sym)),
+                    None => {}
+                }
+            }
+            return;
+        }
         if teclado {
             for k in ui.keys() {
                 if usadas.contains(&k.combo) {
@@ -118,6 +140,30 @@ impl Entrada {
             }
             for c in ui.typed().chars() {
                 self.tecla(view, t, keysym_do_caractere(c), Modifiers::empty());
+            }
+        }
+    }
+
+    /// O evento de uma tecla crua: (o tipo, o keysym), ou `None` se ela não vai para a
+    /// página (um atalho da Jangada, ou a tecla solta dele). O keycode do WPE é o do XKB
+    /// (o do Wayland + 8, como na plataforma Wayland do WPE).
+    fn crua(&mut self, k: &RawKey, usadas: &[String], mods: Modifiers) -> Option<(EventType, u32)> {
+        match k.state {
+            RawKeyState::Pressed | RawKeyState::Repeated => {
+                if !k.combo.is_empty() && usadas.contains(&k.combo) {
+                    if !self.engolidas.contains(&k.keycode) {
+                        self.engolidas.push(k.keycode);
+                    }
+                    return None;
+                }
+                Some((EventType::KeyboardKeyDown, keysym_da_tecla(k, mods)))
+            }
+            RawKeyState::Released => {
+                if let Some(i) = self.engolidas.iter().position(|c| *c == k.keycode) {
+                    self.engolidas.remove(i);
+                    return None;
+                }
+                Some((EventType::KeyboardKeyUp, k.keysym))
             }
         }
     }
@@ -176,6 +222,20 @@ fn tecla(key: &Key, combo: &str) -> Option<(u32, Modifiers)> {
     Some((sym, mods))
 }
 
+/// O keysym que vai para a página: o da tecla ou, quando ela compõe texto diferente (uma
+/// tecla morta antes: "´" + "a" = "á"), o do caractere composto. Com Ctrl, Alt ou Super,
+/// o da tecla (os atalhos da página: Ctrl+A, Ctrl+Z).
+fn keysym_da_tecla(k: &RawKey, mods: Modifiers) -> u32 {
+    if mods.intersects(Modifiers::KEYBOARD_CONTROL | Modifiers::KEYBOARD_ALT | Modifiers::KEYBOARD_META) {
+        return k.keysym;
+    }
+    let mut cs = k.text.as_deref().unwrap_or("").chars();
+    match (cs.next(), cs.next()) {
+        (Some(c), None) if !c.is_control() && keysym_do_caractere(c) != k.keysym => keysym_do_caractere(c),
+        _ => k.keysym,
+    }
+}
+
 /// O keysym de um caractere: o Latin-1 é o próprio código; o resto, 0x01000000 + Unicode.
 fn keysym_do_caractere(c: char) -> u32 {
     let u = c as u32;
@@ -198,6 +258,31 @@ mod testes {
     fn rolagem_para_baixo_vira_negativa() {
         assert_eq!(rolagem(0.0, 15.0), (-0.0, -15.0));
         assert_eq!(rolagem(-10.0, 0.0), (10.0, -0.0));
+    }
+
+    #[test]
+    fn tecla_morta_vira_o_caractere_composto() {
+        let tecla = |sym: u32, texto: Option<&str>| RawKey { state: RawKeyState::Pressed, keycode: 30, keysym: sym, text: texto.map(String::from), combo: String::new() };
+        // "a" depois de "´": o texto é "á", e vai o keysym dele.
+        assert_eq!(keysym_da_tecla(&tecla(0x61, Some("á")), Modifiers::empty()), 0xe1);
+        // Uma tecla comum: o keysym dela.
+        assert_eq!(keysym_da_tecla(&tecla(0x61, Some("a")), Modifiers::empty()), 0x61);
+        // Com Ctrl, o da tecla (Ctrl+A na página).
+        assert_eq!(keysym_da_tecla(&tecla(0x61, Some("\u{1}")), Modifiers::KEYBOARD_CONTROL), 0x61);
+        // Seta (sem texto).
+        assert_eq!(keysym_da_tecla(&tecla(0xff51, None), Modifiers::empty()), 0xff51);
+    }
+
+    #[test]
+    fn atalho_da_jangada_engole_a_tecla_solta() {
+        let mut e = Entrada::default();
+        let usadas = vec!["Ctrl+T".to_string()];
+        let aperta = RawKey { state: RawKeyState::Pressed, keycode: 20, keysym: 0x74, text: None, combo: "Ctrl+T".into() };
+        let solta = RawKey { state: RawKeyState::Released, keycode: 20, keysym: 0x74, text: None, combo: String::new() };
+        assert!(e.crua(&aperta, &usadas, Modifiers::KEYBOARD_CONTROL).is_none());
+        assert!(e.crua(&solta, &usadas, Modifiers::empty()).is_none());
+        // A próxima vez que a mesma tecla for solta (sem atalho), vai.
+        assert!(e.crua(&solta, &usadas, Modifiers::empty()).is_some());
     }
 
     #[test]

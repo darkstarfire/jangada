@@ -18,6 +18,7 @@ O resumo:
 | 0: destravar | **Feita** (falta a conferência com a mão) | ver 0.1 |
 | 1: o motor WPE com a superfície do `motor.rs` | **Feita** (o navegador inteiro compila e abre no WPE) | ver 1.1 |
 | 2: a janela do navegador inteira no WPE | **Feita** (falta a conferência com a mão) | ver 2.1 |
+| 3: entrada e laço de eventos | **Feita**, menos IME e toque (o Glove não oferece) | ver 3.1 |
 
 ### 0.1 Fase 0
 - `src/wpe/entrada.rs`: sem a escala (coordenadas e rolagem em pontos, como a plataforma
@@ -72,6 +73,24 @@ O resumo:
   (`xdg_toplevel.set_fullscreen`); o estado confirmado pelo compositor volta ao motor.
 - **Teste manual pendente** (sessão Wayland com a tela acesa): trocar de aba, fechar,
   janelinha de extensão, soltar arquivo, tela cheia de vídeo, `<select>`, enviar arquivo.
+
+### 3.1 Fase 3
+- glove-ui: `Ui::raw_keys()` (tecla apertada, repetida e solta, com o código do teclado,
+  o keysym, o texto composto e o atalho), `Ui::scroll_from_touchpad()` e
+  `App::fd_redraw`. A Jangada manda à página keydown/keyup de verdade, com o keycode do
+  XKB (evdev + 8) e a repetição; com tecla morta, o caractere composto ("´" + "a" = "á");
+  um atalho da Jangada não chega à página, nem a tecla solta dele. A rolagem do touchpad
+  vai marcada como touchpad.
+- O estado da janela para o motor segue o foco do compositor (`ACTIVE`) e a tela cheia.
+- **A GLib dentro do laço do glove-ui** (`motor_wpe::LacoGlib`): a thread principal
+  prepara o contexto e pergunta descritores e prazo, uma thread auxiliar faz o `poll` e
+  avisa por um pipe observado pelo glove-ui, e a principal despacha. Sem batida: com uma
+  página parada, a Jangada gastou 0 tiques de CPU em 8 s (com a batida antiga, 4).
+  `JANGADA_WPE_BATIDA=1` volta à batida.
+- **Bloqueios externos**: IME (`zwp_text_input_v3`): o Glove não oferece o protocolo
+  (`wayland-info`), então o `GloveIme` continua vazio; toque: o seat desta máquina não
+  tem toque e o glove-ui não trata `wl_touch` (não dá para conferir aqui).
+- Testes: GTK 33, WPE 41 (+2: tecla morta, atalho engolido), glove-ui 13.
 
 ## 1. Estado do Git
 

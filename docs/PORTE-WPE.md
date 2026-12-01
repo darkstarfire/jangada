@@ -375,18 +375,27 @@ param num `compile_error!` do `main.rs`.
 
 ### 3.3 O ciclo de eventos
 
-O WPE despacha tudo pelo `GMainContext` padrão; o glove-ui Wayland dorme no calloop. Neste
-primeiro corte a Jangada gira o contexto da GLib no `App::on_tick` (`iteration(false)` até
-esvaziar) com uma batida de 8 ms enquanto a página carrega ou desenha e 33 ms parada. Funciona, mas
-gasta um pouco de CPU parado. O certo é o glove-ui aceitar uma fonte de fora: o
-`EventLoop` do calloop tem um único fd (epoll), que entra na GLib com
-`glib::unix_fd_add_local` e a GLib vira o laço principal (ou o contrário, com
-`g_main_context_query` + `Generic` no calloop). É uma mudança no `ui/`, fora deste passo.
+O WPE despacha tudo pelo `GMainContext` padrão; o glove-ui Wayland dorme no calloop. A
+GLib entra no laço do glove-ui sem batida (`motor_wpe::LacoGlib`):
 
-Os eventos Wayland da página (3.4) não esperam a batida: ficam numa fila da Jangada na
-conexão do glove-ui, que o calloop lê junto com a dele, e o glove-ui chama
-`App::events_dispatched` depois de cada rodada. Medido com uma animação por
-`requestAnimationFrame`: 60 quadros/s com a batida de 8 ms (4 ms não muda nada).
+1. a thread principal (dona do contexto, `g_main_context_acquire`) prepara o contexto e
+   pergunta os descritores e o prazo (`g_main_context_prepare` + `query`);
+2. uma thread auxiliar faz o `poll` desses descritores com esse prazo e escreve num pipe;
+3. o glove-ui observa o pipe (`Ui::watch_fd`); a Jangada confere e despacha
+   (`g_main_context_check` + `dispatch`) e volta ao passo 1. Só redesenha se o motor
+   pediu (`App::fd_redraw`).
+
+Uma fonte nova posta pela thread principal acorda o contexto (o descritor de acordar
+dele está no `poll`). Os eventos Wayland da página ficam numa fila da Jangada na conexão
+do glove-ui e são tratados em `App::events_dispatched`. Medido: página parada, 0 tiques de
+CPU em 8 s (a batida antiga, 8 ms carregando e 33 ms parada, gastava 4).
+`JANGADA_WPE_BATIDA=1` volta à batida (para comparar ou se o laço falhar).
+
+A entrada (`wpe/entrada.rs`): as teclas cruas do glove-ui (`Ui::raw_keys`) viram
+keydown/keyup com o keycode do XKB (evdev + 8, como a plataforma Wayland do WPE) e o
+keysym; a repetição vira keydown repetido; com tecla morta, vai o caractere composto. A
+rolagem do touchpad vai como `InputSource::Touchpad`. Faltam: IME (o Glove não tem
+`zwp_text_input_v3`) e toque (o glove-ui não trata `wl_touch`).
 
 ### 3.4 O caminho da GPU (DMA-BUF)
 

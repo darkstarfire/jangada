@@ -337,8 +337,9 @@ pub struct Lugar {
     escala: f64,
     /// Colar pedido: a página que recebe o que chegar.
     colar: Option<glib::WeakRef<WebView>>,
-    /// A janela estava em tela cheia (o que o motor já sabe).
+    /// A janela estava em tela cheia e ativa (o que o motor já sabe).
     cheia: bool,
+    ativa: bool,
 }
 
 impl Lugar {
@@ -356,7 +357,7 @@ impl Lugar {
         } else {
             None
         };
-        Some(Lugar { janela, gpu, paginas: Vec::new(), entrada: Entrada::default(), quadro: None, escala: 0.0, colar: None, cheia: false })
+        Some(Lugar { janela, gpu, paginas: Vec::new(), entrada: Entrada::default(), quadro: None, escala: 0.0, colar: None, cheia: false, ativa: true })
     }
 
     /// O número da subsuperfície da página (criada na primeira vez).
@@ -444,10 +445,19 @@ impl Lugar {
         if let Some(f) = TELA_CHEIA.take() {
             ui.set_fullscreen(f);
         }
-        if ui.is_fullscreen() != self.cheia {
-            self.cheia = ui.is_fullscreen();
-            let estado = if self.cheia { ToplevelState::ACTIVE | ToplevelState::FULLSCREEN } else { ToplevelState::ACTIVE };
-            JANELA.with(|j| j.state_changed(estado));
+        // O estado da janela para o motor: ativa (segue o foco do teclado do compositor) e
+        // em tela cheia.
+        let estado = (ui.is_fullscreen(), ui.window_active());
+        if estado != (self.cheia, self.ativa) {
+            (self.cheia, self.ativa) = estado;
+            let mut s = ToplevelState::empty();
+            if self.ativa {
+                s |= ToplevelState::ACTIVE;
+            }
+            if self.cheia {
+                s |= ToplevelState::FULLSCREEN;
+            }
+            JANELA.with(|j| j.state_changed(s));
         }
         let sup = view.and_then(|v| v.wpe_view()).and_then(|v| v.downcast::<GloveView>().ok());
         if let (Some(view), Some(sup)) = (view, &sup) {
@@ -559,7 +569,108 @@ pub fn midia(m: &wk::UserMediaPermissionRequest) -> (bool, bool, bool) {
     }
 }
 
-/// A batida da GLib no laço do glove-ui (o WPE despacha tudo pelo `GMainContext`).
+/// O laço da GLib (por onde o WPE despacha tudo: as mensagens dos processos da página, os
+/// temporizadores) dentro do laço do glove-ui (calloop), sem batida: a thread principal
+/// prepara o contexto e pergunta os descritores e o prazo (`g_main_context_prepare` e
+/// `query`); uma thread auxiliar faz o `poll` deles e avisa por um pipe, que o glove-ui
+/// observa (`Ui::watch_fd`); a thread principal confere e despacha (`check` e `dispatch`)
+/// e prepara de novo. Parada, a Jangada não acorda. (Uma fonte nova posta pela thread
+/// principal acorda o contexto: o descritor de acordar dele está entre os do `poll`.)
+pub struct LacoGlib {
+    pipe: std::fs::File,
+    pedir: std::sync::mpsc::Sender<(Vec<glib::ffi::GPollFD>, i32)>,
+    voltou: std::sync::mpsc::Receiver<Vec<glib::ffi::GPollFD>>,
+    fds: Vec<glib::ffi::GPollFD>,
+    prioridade: i32,
+}
+
+impl LacoGlib {
+    /// Liga o laço (na thread principal, dona do contexto padrão). `None`: sem pipe ou
+    /// sem o contexto (a batida continua).
+    pub fn novo() -> Option<LacoGlib> {
+        use std::os::fd::FromRawFd;
+        let mut p = [0i32; 2];
+        // SAFETY: `p` recebe os dois descritores, que passam a ser dos `File`s.
+        if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+            return None;
+        }
+        let (ler, escrever) = unsafe { (std::fs::File::from_raw_fd(p[0]), std::fs::File::from_raw_fd(p[1])) };
+        // SAFETY: o contexto padrão existe sempre; a thread principal fica com ele.
+        if unsafe { glib::ffi::g_main_context_acquire(glib::ffi::g_main_context_default()) } == 0 {
+            return None;
+        }
+        let (pedir, pedidos) = std::sync::mpsc::channel::<(Vec<glib::ffi::GPollFD>, i32)>();
+        let (devolver, voltou) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("jangada-glib-poll".into())
+            .spawn(move || {
+                use std::io::Write;
+                for (mut fds, prazo) in pedidos {
+                    // SAFETY: `GPollFD` é o `pollfd` do POSIX; o vetor vive durante a chamada.
+                    unsafe { libc::poll(fds.as_mut_ptr() as *mut libc::pollfd, fds.len() as libc::nfds_t, prazo) };
+                    if devolver.send(fds).is_err() {
+                        break;
+                    }
+                    let _ = (&escrever).write(&[1]);
+                }
+            })
+            .ok()?;
+        let mut l = LacoGlib { pipe: ler, pedir, voltou, fds: Vec::new(), prioridade: 0 };
+        l.armar();
+        Some(l)
+    }
+
+    /// O descritor que o glove-ui observa.
+    pub fn fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        self.pipe.as_raw_fd()
+    }
+
+    /// Prepara o contexto e manda os descritores e o prazo para o `poll`.
+    fn armar(&mut self) {
+        // SAFETY: o contexto é desta thread (`acquire`); os vetores vivem durante as chamadas.
+        let prazo = unsafe {
+            let ctx = glib::ffi::g_main_context_default();
+            let mut prioridade = 0;
+            glib::ffi::g_main_context_prepare(ctx, &mut prioridade);
+            let mut prazo = -1;
+            loop {
+                let n = glib::ffi::g_main_context_query(ctx, prioridade, &mut prazo, self.fds.as_mut_ptr(), self.fds.len() as i32) as usize;
+                if n <= self.fds.len() {
+                    self.fds.truncate(n);
+                    break;
+                }
+                self.fds.resize(n, glib::ffi::GPollFD { fd: -1, events: 0, revents: 0 });
+            }
+            self.prioridade = prioridade;
+            prazo
+        };
+        let _ = self.pedir.send((self.fds.clone(), prazo));
+    }
+
+    /// O pipe avisou: confere, despacha e prepara de novo. Devolve se algo rodou.
+    pub fn despachar(&mut self) -> bool {
+        use std::io::Read;
+        let mut lixo = [0u8; 64];
+        while matches!((&self.pipe).read(&mut lixo), Ok(n) if n > 0) {}
+        let Ok(fds) = self.voltou.try_recv() else { return false };
+        self.fds = fds;
+        // SAFETY: como em `armar`.
+        let rodou = unsafe {
+            let ctx = glib::ffi::g_main_context_default();
+            let pronto = glib::ffi::g_main_context_check(ctx, self.prioridade, self.fds.as_mut_ptr(), self.fds.len() as i32) != 0;
+            if pronto {
+                glib::ffi::g_main_context_dispatch(ctx);
+            }
+            pronto
+        };
+        self.armar();
+        rodou
+    }
+}
+
+/// A batida da GLib no laço do glove-ui (o WPE despacha tudo pelo `GMainContext`): só
+/// antes de o `LacoGlib` ligar (e com `JANGADA_WPE_BATIDA=1`).
 pub fn girar_glib() {
     let ctx = glib::MainContext::default();
     let mut n = 0;

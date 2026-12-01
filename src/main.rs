@@ -439,6 +439,9 @@ struct Navegador {
     /// WPE: a folha de escolher o arquivo que a página pediu (`<input type=file>`).
     #[cfg(feature = "motor-wpe")]
     arq_folha: Option<glove_ui::FileBrowser>,
+    /// WPE: o laço da GLib dentro do laço do glove-ui (sem batida).
+    #[cfg(feature = "motor-wpe")]
+    laco: Option<motor_wpe::LacoGlib>,
     tor_msg: Option<String>,
     tor_remover: Option<usize>,
     tor_lido: Instant,
@@ -3425,9 +3428,29 @@ impl App for Navegador {
         self.servidor.as_ref().map(|l| l.as_raw_fd())
     }
 
-    fn fd_ready_on(&mut self, _fd: std::os::fd::RawFd) -> bool {
+    fn fd_ready_on(&mut self, fd: std::os::fd::RawFd) -> bool {
+        // WPE: o laço da GLib avisou (o motor tem o que despachar).
+        #[cfg(feature = "motor-wpe")]
+        if let Some(l) = self.laco.as_mut().filter(|l| l.fd() == fd) {
+            l.despachar();
+            if let Some(g) = &self.lugar {
+                g.despachar();
+            }
+            return true;
+        }
+        let _ = fd;
         self.ler_servidor();
         self.mudou = true;
+        true
+    }
+
+    /// WPE: o laço da GLib acorda muito (cada mensagem do motor) e quase nunca muda a
+    /// janela: só redesenha quando o motor pediu.
+    #[cfg(feature = "motor-wpe")]
+    fn fd_redraw(&mut self, fd: std::os::fd::RawFd) -> bool {
+        if self.laco.as_ref().is_some_and(|l| l.fd() == fd) {
+            return motor_wpe::quadro_pedido();
+        }
         true
     }
 
@@ -3474,6 +3497,11 @@ impl App for Navegador {
     /// desenha, devagar parada (docs/PORTE-WPE.md, 3.3).
     #[cfg(feature = "motor-wpe")]
     fn tick(&self) -> Option<Duration> {
+        // Com o laço da GLib ligado, nada de batida: a Jangada só acorda quando o motor,
+        // o compositor ou a pessoa têm algo.
+        if self.laco.is_some() {
+            return None;
+        }
         let carregando = self.aba().is_some_and(|a| a.p.borrow().loading);
         let ativo = carregando || self.lugar.as_ref().is_some_and(|l| l.ocupado());
         Some(Duration::from_millis(if ativo { 8 } else { 33 }))
@@ -3631,6 +3659,13 @@ impl App for Navegador {
         self.teclas_da_barra = false;
         if self.lugar.is_none() {
             self.lugar = motor::Lugar::da_janela(ui);
+        }
+        #[cfg(feature = "motor-wpe")]
+        if self.laco.is_none() && std::env::var_os("JANGADA_WPE_BATIDA").is_none() {
+            self.laco = motor_wpe::LacoGlib::novo();
+            if let Some(l) = &self.laco {
+                ui.watch_fd(l.fd());
+            }
         }
         self.processar();
         // O teclado foi para a página (um clique nela): o campo de endereço larga.
@@ -4291,6 +4326,8 @@ fn main() -> std::process::ExitCode {
         tor_folha: None,
         #[cfg(feature = "motor-wpe")]
         arq_folha: None,
+        #[cfg(feature = "motor-wpe")]
+        laco: None,
         tor_msg: None,
         tor_remover: None,
         tor_lido: Instant::now(),
