@@ -12,9 +12,10 @@ O resumo:
   GPU (DMA-BUF) e a GLib gira dentro do laço do glove-ui.
 - **Conferido no Glove de verdade:** a página pela GPU (debug e release), o clique
   esquerdo virando `click`, o menu de contexto e as ações dele, a barra de menus sem
-  `GLOVE_MENU_SOCKET` e a rolagem rápida nos comentários do YouTube (medida: o WPE gasta
-  menos CPU e memória que o WebKitGTK). Conferidos sem tela (compositor headless, mouse
-  virtual): os cliques no player do YouTube, a janelinha das extensões, copiar num iframe
+  `GLOVE_MENU_SOCKET`, a janelinha das extensões com os cliques dentro dela (7.7) e a
+  rolagem rápida nos comentários do YouTube (medida: o WPE gasta menos CPU e memória que
+  o WebKitGTK). Conferidos sem tela (compositor headless, mouse virtual): os cliques no
+  player do YouTube, copiar num iframe
   de outro site, o PDF de página longa e o recuo do buffer recusado.
 - **Falta:** conferir com a mão o resto da entrada (teclas e acentos, colar, `<select>`,
   enviar arquivo, tela cheia, Ctrl+clique, arrastar, redimensionar), medir vídeo 1080p e
@@ -400,6 +401,27 @@ da 7.1 e da 7.2 vieram depois do primeiro teste); se voltar, a Jangada agora avi
 terminal quando o processo da página deixa de responder e quando volta
 (`is-web-process-responsive`), com o endereço.
 
+### 7.7 Os cliques dentro da janelinha das extensões
+No Glove de verdade, a janelinha de uma extensão abria (pelo botão dela na barra ou pelo
+nome no painel da peça), mas um clique numa caixa ou num botão dela não fazia nada: a
+janelinha sumia e a escolha não mudava. Reproduzido no Glove com as extensões da pessoa
+(numa cópia do perfil): "Desfoque ligado" no Blur de Contatos e "Desligar bloqueio" no
+uBlockTube.
+
+A causa: no WPE é a Jangada que entrega o clique à página (`Lugar::entrada`), e ela
+marcava `CLIQUE_NA_PAGINA` em todo clique com uma janelinha aberta, sem ver se a página
+clicada era a própria janelinha. No quadro seguinte a `janelinha()` lia a marca como um
+clique na aba e fechava a janelinha (e o processo dela) antes de o soltar chegar, então a
+página da extensão nunca recebia o `click`. No WebKitGTK a marca vem de um controlador
+posto só nas abas, por isso o defeito era só do WPE. Os testes sem tela da 7.2 abriam a
+janelinha e as Opções, mas não clicavam dentro dela.
+
+A correção: só um clique noutra página (a aba) fecha a janelinha
+(`motor_wpe::fecha_a_janelinha`, com teste). Conferido no Glove com o release do WPE: a
+caixa do Blur marca e desmarca com a janelinha aberta, o botão do uBlockTube alterna entre
+ligar e desligar, a janelinha aberta pelo painel da peça também recebe o clique, e um
+clique na página continua fechando a janelinha.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa, o que ainda não foi conferido com a mão: teclas e
    acentos, colar, `<select>`, enviar arquivo, tela cheia, e o que a 7.1 corrigiu sem tela
@@ -407,7 +429,7 @@ terminal quando o processo da página deixa de responder e quando volta
    do touchpad, teclas que não ficam presas, soltar e colar arquivo com a página parada,
    redimensionar sem piscar); `ci/medir-wpe.sh` com vídeo 1080p e WebRTC. Já conferidos:
    a página pela GPU, o clique esquerdo, o botão direito e o menu de contexto, a barra de
-   menus e a rolagem rápida (7.3, 7.5, 7.6); a janelinha e os cliques no player, sem tela
+   menus, a rolagem rápida e os cliques na janelinha das extensões (7.3, 7.5, 7.6, 7.7); a janelinha e os cliques no player, sem tela
    (7.2).
 2. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
@@ -459,7 +481,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `dbb4cc3` | A tela cinza do release e a barra de menus fora do Glove; o submódulo em `da7bcde` (7.5) |
 | `b44b2df` | A rolagem nos comentários do YouTube medida e o aviso de página sem resposta (7.6) |
 | `dcfca95` | A branch passa a se chamar `jangada-WPEWebKit` |
-| (o seguinte) | Este relatório atualizado com os testes com a tela |
+| `816fa6c` | Este relatório atualizado com os testes com a tela |
+| (o seguinte) | Os cliques dentro da janelinha das extensões (7.7) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -583,7 +606,7 @@ Legenda:
 | Scripts por mundo e mensagens | **Feito** | `UserContentManager` em `motor.rs` |
 | Esquema `jangada-extension://` (seguro, com CORS) | **Feito** | `register_uri_scheme` em `motor.rs` |
 | `ponte.rs` (respostas às extensões) | **Feito** | Sem `webkit6` |
-| Janelinha das extensões | **Pronto** | Uma página a mais numa subsuperfície embaixo da janela, como as abas (não `xdg_popup`). Conferida pela GPU com 500×375 px; aberta pelo menu da peça com um clique rápido, e Opções abre a aba (7.2) |
+| Janelinha das extensões | **Pronto** | Uma página a mais numa subsuperfície embaixo da janela, como as abas (não `xdg_popup`). Conferida pela GPU com 500×375 px; aberta pelo menu da peça com um clique rápido, e Opções abre a aba (7.2). Os cliques dentro dela (caixas, botões) conferidos no Glove; antes a fechavam (7.7) |
 | `set_cors_allowlist`, `evaluate_javascript` no mundo da extensão | **Feito** | `motor.rs` |
 
 ### 4.3 Privacidade, dados e mídia

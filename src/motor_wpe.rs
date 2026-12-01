@@ -189,6 +189,15 @@ pub fn escolher_na_lista(i: Option<u32>) {
     }
 }
 
+/// Um clique numa página fecha a janelinha de extensão? `janelinha`: `None` sem janelinha
+/// aberta; `Some(true)` se a página clicada é a própria janelinha. Só um clique noutra
+/// página (a aba) a fecha, como o controlador de clique das abas no WebKitGTK. O clique
+/// dentro dela vai para ela: antes ele também a fechava no quadro seguinte, antes do
+/// soltar chegar, e nenhuma escolha da janelinha (uma caixa, um botão) funcionava.
+fn fecha_a_janelinha(janelinha: Option<bool>) -> bool {
+    janelinha == Some(false)
+}
+
 /// Há uma lista aberta (mostrada) esperando a escolha.
 pub fn lista_aberta() -> bool {
     LISTA.with(|l| l.borrow().as_ref().is_some_and(|x| x.3))
@@ -642,7 +651,7 @@ impl Lugar {
                     p.mouse = (mx - area.x, my - area.y);
                 }
             }
-            if ui.mouse_pressed() && crate::ponte::POPUP.with(|p| p.borrow().is_some()) {
+            if ui.mouse_pressed() && fecha_a_janelinha(crate::ponte::POPUP.with(|p| p.borrow().as_ref().map(|p| p.view == *view))) {
                 CLIQUE_NA_PAGINA.set(true);
             }
             // Um clique na página com a lista de um `<select>` aberta: ela fechou sem
@@ -882,5 +891,20 @@ pub fn girar_glib() {
     let mut n = 0;
     while n < 64 && ctx.iteration(false) {
         n += 1;
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::fecha_a_janelinha;
+
+    #[test]
+    fn o_clique_na_janelinha_nao_a_fecha() {
+        // Sem janelinha aberta: nada a fechar.
+        assert!(!fecha_a_janelinha(None));
+        // O clique numa caixa ou botão da própria janelinha vai para ela.
+        assert!(!fecha_a_janelinha(Some(true)));
+        // Um clique na aba fecha a janelinha.
+        assert!(fecha_a_janelinha(Some(false)));
     }
 }
