@@ -536,8 +536,10 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
 
 O WPE do sistema precisa de: `-DENABLE_WPE_PLATFORM=ON -DENABLE_WPE_LEGACY_API=OFF` (sem
 isso o `.pc` exige a libwpe) e o `bwrap` no caminho gravado na biblioteca
-(`-DBWRAP_EXECUTABLE=/usr/bin/bwrap`; o pacote atual procura `/usr/local/bin/bwrap`, e
-sem ele o processo da página aborta em "Failed to start dbus proxy").
+(`-DBWRAP_EXECUTABLE=/usr/bin/bwrap`; sem o `bwrap` nesse caminho o processo da página
+aborta em "Failed to start dbus proxy"). O pacote recompilado assim em 1º/12 grava
+`/usr/bin/bwrap`; até ele ser instalado, a biblioteca em uso (de 30/11) procura
+`/usr/local/bin/bwrap`.
 
 ### O que ainda não foi conferido (pede a sessão Wayland com alguém olhando)
 - **A imagem na tela pelo caminho da GPU**: o Glove não tem captura de tela
