@@ -61,7 +61,6 @@ thread_local! {
 
 /// Um pedido para a área de transferência do glove-ui.
 enum Pedido {
-    Copiar(String),
     CopiarArquivo(PathBuf),
     Colar(glib::WeakRef<WebView>),
 }
@@ -289,37 +288,113 @@ pub fn copiar_arquivo_de_imagem(caminho: &Path) -> bool {
     true
 }
 
-/// Imprimir e salvar em PDF. O WPE não tem `PrintOperation`: a página inteira vira uma
-/// imagem (`snapshot` do documento) e a imagem vira um PDF em folhas A4 (`pdf.rs`). Para
-/// imprimir, a folha Imprimir do glove-ui manda o PDF para a impressora (CUPS), como no
-/// GTK.
+/// Imprimir e salvar em PDF. O WPE não tem `PrintOperation`: a página vira imagens e as
+/// imagens viram um PDF em folhas A4 (`pdf.rs`). Para imprimir, a folha Imprimir do
+/// glove-ui manda o PDF para a impressora (CUPS), como no GTK.
+///
+/// Uma página que cabe em [`LIMITE_DE_UMA_CAPTURA`] sai de uma captura só do documento
+/// inteiro (a mais fiel). Uma maior sai tela por tela: a página rola, cada tela é
+/// capturada e só a parte nova dela entra no PDF; os elementos fixos e grudados (`fixed`,
+/// `sticky`: cabeçalhos, botões flutuantes) aparecem só na primeira. No fim a página volta
+/// para onde estava. A compressão roda fora da thread principal, e na memória ficam uma
+/// tela e uma folha por vez.
 pub fn para_pdf(view: &WebView, destino: &Path, imprimir: bool) {
-    let destino = destino.to_path_buf();
-    let falhou = move || {
-        let msg = if imprimir { glove_config::tr!("Não foi possível preparar a impressão.") } else { glove_config::tr!("Não foi possível salvar o PDF.") };
-        AVISOS.with(|a| a.borrow_mut().push(msg.to_string()));
+    let (view, destino) = (view.clone(), destino.to_path_buf());
+    glib::MainContext::default().spawn_local(async move {
+        let pdf = gerar_pdf(&view).await;
+        let ok = match pdf {
+            Some(bytes) => {
+                let caminho = destino.clone();
+                gio::spawn_blocking(move || std::fs::write(&caminho, bytes).is_ok()).await.unwrap_or(false)
+            }
+            None => false,
+        };
+        if !ok {
+            let msg = if imprimir { glove_config::tr!("Não foi possível preparar a impressão.") } else { glove_config::tr!("Não foi possível salvar o PDF.") };
+            AVISOS.with(|a| a.borrow_mut().push(msg.to_string()));
+        } else if imprimir {
+            crate::motor::IMPRIMIR.with(|i| *i.borrow_mut() = Some(destino.clone()));
+        } else {
+            let nome = destino.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            AVISOS.with(|a| a.borrow_mut().push(glove_config::tr!("PDF salvo em Downloads: {}", nome)));
+        }
         pedir_quadro();
-    };
-    view.snapshot(wk::SnapshotRegion::FullDocument, wk::SnapshotOptions::NONE, None::<&gio::Cancellable>, move |r| {
-        let Ok(im) = r else { return falhou() };
-        let (w, h, linha) = (im.width().max(0) as usize, im.height().max(0) as usize, im.stride() as usize);
-        let Some(bytes) = im.as_bytes() else { return falhou() };
-        let bytes = bytes.to_vec();
-        glib::MainContext::default().spawn_local(async move {
-            let caminho = destino.clone();
-            let ok = gio::spawn_blocking(move || std::fs::write(&caminho, crate::pdf::de_imagem(&bytes, w, h, linha)).is_ok()).await.unwrap_or(false);
-            if !ok {
-                return falhou();
-            }
-            if imprimir {
-                crate::motor::IMPRIMIR.with(|i| *i.borrow_mut() = Some(destino.clone()));
-            } else {
-                let nome = destino.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                AVISOS.with(|a| a.borrow_mut().push(glove_config::tr!("PDF salvo em Downloads: {}", nome)));
-            }
-            pedir_quadro();
-        });
     });
+}
+
+/// O tamanho (em bytes, 4 por pixel) até onde a página sai de uma captura só: 64 MB, uma
+/// página de 1100 px de largura com uns 15 mil de altura.
+const LIMITE_DE_UMA_CAPTURA: f64 = 64.0 * 1024.0 * 1024.0;
+
+/// Um PDF de no máximo tantas telas (uma página que não acaba, como uma rolagem infinita,
+/// para aqui).
+const MAX_TELAS: usize = 400;
+
+/// As medidas da página: largura e altura do documento, a tela (largura, altura), onde ela
+/// está e a escala.
+const MEDIDAS: &str = "(function(){var d=document.documentElement,b=document.body;return [d.scrollWidth,Math.max(d.scrollHeight,b?b.scrollHeight:0),innerWidth,innerHeight,scrollX,scrollY,devicePixelRatio].join(',')})()";
+
+/// Esconde o que fica fixo na tela (do jeito da página, sem mexer no layout).
+const ESCONDER_FIXOS: &str = "(function(){if(!document.getElementById('jangada-pdf')){var s=document.createElement('style');s.id='jangada-pdf';s.textContent='[data-jangada-pdf]{visibility:hidden!important}';document.documentElement.appendChild(s)}var t=document.body?document.body.querySelectorAll('*'):[];for(var i=0;i<t.length;i++){var p=getComputedStyle(t[i]).position;if(p==='fixed'||p==='sticky')t[i].setAttribute('data-jangada-pdf','')}})()";
+
+/// Desfaz o `ESCONDER_FIXOS` e volta a página para (x, y).
+fn restaurar(x: f64, y: f64) -> String {
+    format!("(function(){{var s=document.getElementById('jangada-pdf');if(s)s.remove();document.querySelectorAll('[data-jangada-pdf]').forEach(function(e){{e.removeAttribute('data-jangada-pdf')}});scrollTo({x},{y})}})()")
+}
+
+/// O PDF da página (os bytes), ou `None` se o motor não deu a imagem.
+async fn gerar_pdf(view: &WebView) -> Option<Vec<u8>> {
+    let js = |s: String| {
+        let v = view.clone();
+        async move { v.evaluate_javascript_future(&s, Some(crate::motor::MUNDO), None).await.ok().map(|r| r.to_str().to_string()) }
+    };
+    let m: Vec<f64> = js(MEDIDAS.to_string()).await?.split(',').filter_map(|n| n.parse().ok()).collect();
+    let [dw, dh, vw, vh, sx, sy, dpr] = m[..] else { return None };
+    let (vh, dpr) = (vh.max(1.0), dpr.max(0.1));
+    // Uma captura só, se couber.
+    if dw.max(vw) * dpr * dh * dpr * 4.0 <= LIMITE_DE_UMA_CAPTURA {
+        let im = view.snapshot_future(wk::SnapshotRegion::FullDocument, wk::SnapshotOptions::NONE).await.ok()?;
+        let (w, h, linha) = (im.width().max(0) as usize, im.height().max(0) as usize, im.stride() as usize);
+        let bytes = im.as_bytes()?;
+        return gio::spawn_blocking(move || crate::pdf::de_imagem(&bytes, w, h, linha)).await.ok();
+    }
+    // Tela por tela: as faixas vão para uma thread que monta e comprime as folhas.
+    let (enviar, receber) = std::sync::mpsc::channel::<(glib::Bytes, usize, usize, usize, usize)>();
+    let montador = std::thread::Builder::new()
+        .name("jangada-pdf".into())
+        .spawn(move || {
+            let mut m: Option<crate::pdf::Montador> = None;
+            for (b, w, linha, y0, y1) in receber {
+                m.get_or_insert_with(|| crate::pdf::Montador::novo(w)).faixa(&b, w, linha, y0, y1);
+            }
+            m.map(|m| m.terminar()).unwrap_or_default()
+        })
+        .ok()?;
+    let mut feito = 0.0_f64;
+    for tela in 0..MAX_TELAS {
+        let real: f64 = js(format!("scrollTo({sx},{feito});scrollY")).await.and_then(|r| r.parse().ok()).unwrap_or(feito);
+        let Ok(im) = view.snapshot_future(wk::SnapshotRegion::Visible, wk::SnapshotOptions::NONE).await else { break };
+        let (w, h, linha) = (im.width().max(0) as usize, im.height().max(0) as usize, im.stride() as usize);
+        let Some(bytes) = im.as_bytes() else { break };
+        // Só o que ainda não entrou: a última tela, encostada no fim, repete parte da anterior.
+        let px = h as f64 / vh;
+        let y0 = (((feito - real).max(0.0)) * px).round() as usize;
+        let y1 = (((dh - real).min(vh)) * px).round() as usize;
+        if y1 > y0 && enviar.send((bytes, w, linha, y0, y1)).is_err() {
+            break;
+        }
+        feito = real + vh;
+        if tela == 0 {
+            let _ = js(ESCONDER_FIXOS.to_string()).await;
+        }
+        if feito >= dh {
+            break;
+        }
+    }
+    let _ = js(restaurar(sx, sy)).await;
+    drop(enviar);
+    let pdf = gio::spawn_blocking(move || montador.join().ok()).await.ok().flatten()?;
+    (!pdf.is_empty()).then_some(pdf)
 }
 
 thread_local! {
@@ -356,26 +431,11 @@ pub fn inspecionar(_view: &WebView) {
 /// transferência do glove-ui; o resto (desfazer, selecionar tudo) é do motor.
 pub fn editar(view: &WebView, cmd: &str) {
     match cmd {
-        "Copy" | "Cut" => {
-            // A seleção do elemento em foco, descendo pelos shadow roots e pelos iframes do
-            // mesmo site. Um iframe de outro site não se deixa ler daqui: nele, copiar não
-            // pega nada (o limite que fica sem uma `WPEClipboard` da plataforma).
-            const SELECAO: &str = "(function(){function s(d){var e=d.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;if(e&&(e.tagName==='IFRAME'||e.tagName==='FRAME')){try{var c=e.contentDocument;if(c)return s(c)}catch(x){}}if(e&&(e.tagName==='INPUT'||e.tagName==='TEXTAREA')&&typeof e.selectionStart==='number')return e.value.substring(e.selectionStart,e.selectionEnd);return String(d.getSelection())}return s(document)})()";
-            let (v, recortar) = (view.clone(), cmd == "Cut");
-            view.evaluate_javascript(SELECAO, Some(crate::motor::MUNDO), None, None::<&gio::Cancellable>, move |r| {
-                let t = r.ok().map(|v| v.to_str().to_string()).unwrap_or_default();
-                if t.is_empty() {
-                    return;
-                }
-                AREA.with(|a| a.borrow_mut().push(Pedido::Copiar(t)));
-                // (Recortar apaga a seleção de quando a resposta chega: se ela mudou nesse
-                // meio-tempo, que é curto, apaga a nova. Limite conhecido.)
-                if recortar {
-                    v.execute_editing_command("Delete");
-                }
-                pedir_quadro();
-            });
-        }
+        // Copiar e recortar pelo motor: a seleção de qualquer frame (também num iframe de
+        // outro site, que o JavaScript daqui não lê), com o que estiver em foco (campo, texto
+        // rico). O motor põe o texto na área de transferência dele (`plataforma`,
+        // `get_clipboard`), e a janela o passa ao glove-ui.
+        "Copy" | "Cut" => view.execute_editing_command(cmd),
         "Paste" => {
             AREA.with(|a| a.borrow_mut().push(Pedido::Colar(view.downgrade())));
             pedir_quadro();
@@ -426,7 +486,10 @@ impl Lugar {
         let janela = ui.wayland()?;
         let gpu = if GPU.get() {
             match Gpu::conectar(&janela.connection) {
-                Ok(g) => Some(g),
+                Ok(g) => {
+                    g.formatos_oferecidos(DISPLAY.with(|d| d.formatos()));
+                    Some(g)
+                }
                 Err(m) => {
                     eprintln!("jangada: a GPU não ligou na janela ({m}); as páginas vêm pela CPU");
                     None
@@ -548,10 +611,14 @@ impl Lugar {
                 self.quadro = Some((view.downgrade(), q));
             }
         }
-        let cpu = self.quadro.as_ref().filter(|(w, _)| w.upgrade().as_ref() == view && sup.as_ref().is_some_and(|s| s.gpu().is_none() || self.gpu.is_none()));
+        // O quadro da CPU aparece sem GPU, para uma página sem subsuperfície, ou depois de o
+        // compositor recusar um DMA-BUF (`Gpu::falhou`).
+        let pela_cpu = self.gpu.as_ref().is_none_or(|g| g.modo() == gpu::Modo::Cpu);
+        self.recuo();
+        let cpu = self.quadro.as_ref().filter(|(w, _)| w.upgrade().as_ref() == view && sup.as_ref().is_some_and(|s| s.gpu().is_none() || pela_cpu));
         match cpu {
             Some((_, q)) => ui.c.blit_pixmap(q, area.x, area.y),
-            None if self.gpu.is_some() => ui.c.clear_rect(area.x, area.y, area.w, area.h),
+            None if !pela_cpu => ui.c.clear_rect(area.x, area.y, area.w, area.h),
             None => ui.c.fill_rect(area.x, area.y, area.w, area.h, &solid(rgba(255, 255, 255, 255))),
         }
     }
@@ -602,9 +669,12 @@ impl Lugar {
 
     /// Os pedidos da página para a área de transferência e o que chegou dela.
     fn area_de_transferencia(&mut self, ui: &mut Ui) {
+        // O que o motor copiou (Copiar, Recortar, a página por `execCommand`/`clipboard`).
+        if let Some(t) = crate::plataforma::COPIADO.with(|c| c.borrow_mut().take()) {
+            ui.copy(&t);
+        }
         for p in AREA.with(|a| std::mem::take(&mut *a.borrow_mut())) {
             match p {
-                Pedido::Copiar(t) => ui.copy(&t),
                 Pedido::CopiarArquivo(c) => ui.copy_files(&[c], false),
                 Pedido::Colar(v) => {
                     self.colar = Some(v);
@@ -627,6 +697,26 @@ impl Lugar {
     pub fn despachar(&self) {
         if let Some(g) = &self.gpu {
             g.despachar();
+        }
+        self.recuo();
+    }
+
+    /// Depois de uma recusa do compositor (`gpu::Modo`): a display passa a oferecer só os
+    /// formatos que sobraram, e a janela do motor avisa as páginas, que refazem os buffers
+    /// delas com o próximo.
+    fn recuo(&self) {
+        let Some(novos) = self.gpu.as_ref().and_then(|g| g.tomar_troca_de_formatos()) else { return };
+        if DISPLAY.with(|d| d.trocar_formatos(novos)) {
+            JANELA.with(|j| j.preferred_buffer_formats_changed());
+            // O motor só refaz os buffers no próximo quadro, e uma página parada não
+            // desenharia de novo (ficaria sem o quadro recusado): um pixel a menos de altura
+            // pede o quadro, e o próximo `pôr` devolve o tamanho certo.
+            for v in self.paginas.iter().filter_map(|(w, _)| w.upgrade()).filter_map(|v| v.wpe_view()) {
+                if v.height() > 1 {
+                    v.resized(v.width(), v.height() - 1);
+                }
+            }
+            QUADRO.set(true);
         }
     }
 

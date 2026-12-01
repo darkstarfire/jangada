@@ -25,7 +25,7 @@ use glib::prelude::*;
 use glib::subclass::prelude::*;
 use glove_ui::paint::tiny_skia::Pixmap;
 use glib::translate::{from_glib_borrow, Borrowed, IntoGlibPtr, ToGlibPtr};
-use wpe_platform::{Buffer, BufferDMABuf, BufferExt, BufferFormatUsage, BufferFormats, BufferFormatsBuilder, BufferSHM, DRMDevice, InputMethodContext, View, ViewExt};
+use wpe_platform::{Buffer, BufferDMABuf, BufferExt, ClipboardExt, BufferFormatUsage, BufferFormats, BufferFormatsBuilder, BufferSHM, DRMDevice, InputMethodContext, View, ViewExt};
 
 use crate::gpu::Gpu;
 
@@ -34,6 +34,9 @@ thread_local! {
     pub static QUADRO_NOVO: Cell<bool> = const { Cell::new(false) };
     /// O motor pediu tela cheia (ou sair dela) à janela: a janela do glove-ui atende.
     pub static TELA_CHEIA: Cell<Option<bool>> = const { Cell::new(None) };
+    /// O texto que o motor copiou (Copiar e Recortar da página, `execCommand('copy')`,
+    /// `navigator.clipboard`): a janela o põe na área de transferência do glove-ui.
+    pub static COPIADO: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 mod imp {
@@ -44,6 +47,13 @@ mod imp {
         /// O caminho da GPU: a placa do compositor e os formatos que ele aceita. Sem isso
         /// (`None`), o motor desenha na CPU (`BufferSHM`).
         pub gpu: RefCell<Option<(DRMDevice, Vec<(u32, u64)>)>>,
+        /// A área de transferência do motor (`get_clipboard`), criada na primeira vez.
+        pub area: std::cell::OnceCell<wpe_platform::Clipboard>,
+        /// Os formatos de agora, que a janela do motor dá às páginas (`GloveToplevel`):
+        /// refeitos quando o recuo troca os formatos (a `WPEDisplay` guarda os dela para
+        /// sempre na primeira consulta).
+        pub atuais: RefCell<Option<BufferFormats>>,
+
     }
 
     #[glib::object_subclass]
@@ -65,6 +75,7 @@ mod imp {
                 let k = &mut *(klass as *mut Self::Class as *mut wpe_platform::ffi::WPEDisplayClass);
                 k.get_drm_device = Some(placa);
                 k.get_preferred_buffer_formats = Some(formatos);
+                k.get_clipboard = Some(area_de_transferencia);
             }
         }
     }
@@ -115,6 +126,30 @@ mod imp {
         }
     }
 
+    /// `WPEDisplayClass::get_clipboard` (transfer none: a display fica com ela). Sem ela o
+    /// motor não tem onde pôr o que copia: Copiar e Recortar da página (que vale em qualquer
+    /// frame, também num iframe de outro site) não chegavam a lugar nenhum. É a
+    /// `WPEClipboard` comum, que guarda o conteúdo; quando o motor a muda (`change-count`),
+    /// o texto vai para a janela (`COPIADO`) e dela para a área de transferência do glove-ui.
+    unsafe extern "C" fn area_de_transferencia(display: *mut wpe_platform::ffi::WPEDisplay) -> *mut wpe_platform::ffi::WPEClipboard {
+        // SAFETY: como em `placa`.
+        let d: Borrowed<wpe_platform::Display> = unsafe { from_glib_borrow(display) };
+        let Some(g) = d.downcast_ref::<super::GloveDisplay>() else { return std::ptr::null_mut() };
+        let area = g.imp().area.get_or_init(|| {
+            let a = wpe_platform::Clipboard::new(g);
+            a.connect_change_count_notify(|a| {
+                let Some(texto) = a.content().and_then(|c| c.text()) else { return };
+                if texto.is_empty() {
+                    return;
+                }
+                COPIADO.with(|c| *c.borrow_mut() = Some(texto.to_string()));
+                QUADRO_NOVO.set(true);
+            });
+            a
+        });
+        area.to_glib_none().0
+    }
+
     /// `WPEDisplayClass::get_preferred_buffer_formats` (transfer full).
     unsafe extern "C" fn formatos(display: *mut wpe_platform::ffi::WPEDisplay) -> *mut wpe_platform::ffi::WPEBufferFormats {
         // SAFETY: como em `placa`.
@@ -157,37 +192,38 @@ mod imp {
             }
             let gpu = self.gpu.borrow().clone();
             if let Some((gpu, id)) = gpu {
-                match dmabuf {
-                    Some(d) => {
-                        let dano: Vec<[i32; 4]> = dano.iter().map(|r| [r.x, r.y, r.width, r.height]).collect();
-                        if !gpu.apresentar(id, d, &dano) {
-                            // Recusado pelo compositor: volta ao motor sem ir para a tela
-                            // (sem EGL a janela não consegue ler um DMA-BUF).
-                            let v = self.obj();
-                            v.buffer_rendered(&buffer);
-                            v.buffer_released(&buffer);
-                        }
+                if let Some(d) = dmabuf {
+                    let dano: Vec<[i32; 4]> = dano.iter().map(|r| [r.x, r.y, r.width, r.height]).collect();
+                    if gpu.apresentar(id, d, &dano) {
                         return;
                     }
-                    // Um quadro na memória comum: a janela desenha, e a subsuperfície sai.
-                    None => gpu.esconder(id),
                 }
+                // Um quadro na memória comum, ou um DMA-BUF que o compositor recusou (o motor
+                // o mapeia para a CPU, `para_pixmap`): a janela desenha, e a subsuperfície sai.
+                gpu.esconder(id);
             }
-            if super::depurar_quadros() {
-                eprintln!("jangada: quadro SHM entregue {} ms", super::ms());
-            }
-            // Um quadro que a janela não chegou a mostrar é trocado pelo novo (e devolvido
-            // ao motor, senão ele espera para sempre).
-            if let Some(velho) = self.quadro.replace(Some(buffer)) {
-                let v = self.obj();
-                v.buffer_rendered(&velho);
-                v.buffer_released(&velho);
-            }
-            QUADRO_NOVO.set(true);
+            self.obj().quadro_pela_cpu(buffer);
         }
 
         fn set_cursor_from_name(&self, nome: &str) {
             *self.cursor.borrow_mut() = nome.to_string();
+        }
+    }
+
+    /// `WPEToplevelClass::get_preferred_buffer_formats` (transfer none): os formatos de agora
+    /// da display (`GloveDisplay::atuais`, que fica com eles).
+    unsafe extern "C" fn formatos_da_janela(toplevel: *mut wpe_platform::ffi::WPEToplevel) -> *mut wpe_platform::ffi::WPEBufferFormats {
+        // SAFETY: o motor só chama isto com a própria `GloveToplevel`.
+        let t: Borrowed<wpe_platform::Toplevel> = unsafe { from_glib_borrow(toplevel) };
+        let Some(d) = wpe_platform::ToplevelExt::display(&*t) else { return std::ptr::null_mut() };
+        let Some(d) = d.downcast_ref::<super::GloveDisplay>() else { return std::ptr::null_mut() };
+        let mut atuais = d.imp().atuais.borrow_mut();
+        if atuais.is_none() {
+            *atuais = wpe_platform::DisplayImpl::preferred_dmabuf_formats(d.imp());
+        }
+        match atuais.as_ref() {
+            Some(f) => f.to_glib_none().0,
+            None => std::ptr::null_mut(),
         }
     }
 
@@ -208,7 +244,7 @@ mod imp {
             // SAFETY: como na `GloveDisplay`.
             unsafe {
                 let k = &mut *(klass as *mut Self::Class as *mut wpe_platform::ffi::WPEToplevelClass);
-                k.get_preferred_buffer_formats = None;
+                k.get_preferred_buffer_formats = Some(formatos_da_janela);
             }
         }
     }
@@ -292,6 +328,25 @@ impl GloveDisplay {
         glib::Object::new()
     }
 
+    /// Os formatos que sobraram depois de uma recusa do compositor: a janela do motor os
+    /// dá às páginas na próxima consulta (`atuais`). Devolve se mudou algo.
+    pub fn trocar_formatos(&self, novos: Vec<(u32, u64)>) -> bool {
+        let mut gpu = self.imp().gpu.borrow_mut();
+        let Some((_, formatos)) = gpu.as_mut() else { return false };
+        if *formatos == novos || novos.is_empty() {
+            return false;
+        }
+        *formatos = novos;
+        drop(gpu);
+        self.imp().atuais.borrow_mut().take();
+        true
+    }
+
+    /// Os formatos oferecidos ao motor agora.
+    pub fn formatos(&self) -> Vec<(u32, u64)> {
+        self.imp().gpu.borrow().as_ref().map(|(_, f)| f.clone()).unwrap_or_default()
+    }
+
     /// Liga o caminho da GPU (antes de criar as páginas): a placa do compositor (nó
     /// primário e render) e os formatos (fourcc, modificador) que ele aceita.
     pub fn usar_gpu(&self, primario: &str, render: Option<&str>, formatos: Vec<(u32, u64)>) {
@@ -314,6 +369,20 @@ impl GloveView {
         self.buffer_rendered(&buffer);
         self.buffer_released(&buffer);
         pm
+    }
+
+    /// Um quadro que a janela desenha (SHM, ou um DMA-BUF recusado pelo compositor).
+    pub fn quadro_pela_cpu(&self, buffer: Buffer) {
+        if depurar_quadros() {
+            eprintln!("jangada: quadro SHM entregue {} ms", ms());
+        }
+        // Um quadro que a janela não chegou a mostrar é trocado pelo novo (e devolvido
+        // ao motor, senão ele espera para sempre).
+        if let Some(velho) = self.imp().quadro.replace(Some(buffer)) {
+            self.buffer_rendered(&velho);
+            self.buffer_released(&velho);
+        }
+        QUADRO_NOVO.set(true);
     }
 
     /// Manda os quadros DMA-BUF desta página para a subsuperfície `id` de `gpu`.
@@ -342,7 +411,15 @@ fn para_pixmap(buffer: &Buffer) -> Option<Pixmap> {
     }
     let (dados, linha) = match buffer.downcast_ref::<BufferSHM>() {
         Some(shm) => (shm.data()?, shm.stride() as usize),
-        None => (buffer.import_to_pixels().ok()?, w as usize * 4),
+        None => match buffer.import_to_pixels() {
+            Ok(b) => (b, w as usize * 4),
+            Err(e) => {
+                if depurar() {
+                    eprintln!("jangada: o quadro DMA-BUF não pôde ser lido pela CPU: {e}");
+                }
+                return None;
+            }
+        },
     };
     let mut pm = Pixmap::new(w as u32, h as u32)?;
     let largura = w as usize * 4;

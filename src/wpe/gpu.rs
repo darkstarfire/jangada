@@ -167,6 +167,8 @@ struct Pagina {
 enum Acao {
     Desenhado(View, Buffer),
     Solto(View, Buffer),
+    /// O compositor recusou o buffer que esperava: ele vai pela CPU (a janela o desenha).
+    PelaCpu(View, Buffer),
 }
 
 /// O estado da fila de eventos da Jangada na conexão do glove-ui.
@@ -179,8 +181,67 @@ struct Ligacao {
     paginas: HashMap<u32, Pagina>,
     proxima: u32,
     depois: Vec<Acao>,
-    /// O compositor recusou algum buffer.
-    falhou: bool,
+    /// O que fazer com os buffers depois de o compositor recusar algum.
+    modo: Modo,
+    /// Os formatos (fourcc, modificador) oferecidos ao motor que o compositor ainda não
+    /// recusou.
+    oferecidos: Vec<(u32, u64)>,
+    /// Os que ele recusou (um buffer novo com um deles nem vai ao compositor).
+    recusados: Vec<(u32, u64)>,
+    /// Um formato saiu da lista e a display ainda não avisou o motor.
+    trocar_formatos: bool,
+}
+
+/// O recuo depois de o compositor recusar `fm`: ele sai dos oferecidos e entra nos
+/// recusados; sem nenhum oferecido (ou com [`MAX_RECUSAS`] recusados), tudo pela CPU.
+fn recuar(oferecidos: &mut Vec<(u32, u64)>, recusados: &mut Vec<(u32, u64)>, fm: (u32, u64)) -> Modo {
+    if !recusados.contains(&fm) {
+        recusados.push(fm);
+    }
+    oferecidos.retain(|f| *f != fm);
+    // Três formatos recusados: o compositor deve recusar todos (refazer os buffers a cada
+    // tentativa custa um quadro).
+    if recusados.len() >= MAX_RECUSAS {
+        oferecidos.clear();
+    }
+    if oferecidos.is_empty() { Modo::Cpu } else { Modo::Normal }
+}
+
+/// Quantos formatos recusados antes de passar tudo para a CPU.
+const MAX_RECUSAS: usize = 3;
+
+/// O recuo quando o compositor recusa um buffer DMA-BUF (`failed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modo {
+    /// Pela GPU. Cada formato e modificador recusado sai da lista do motor, que refaz os
+    /// buffers com o próximo (como no feedback do DMA-BUF); os que ainda chegarem com o
+    /// recusado vão pela CPU.
+    Normal,
+    /// O compositor recusou todos: os quadros vão pela CPU (a janela lê os pixels do motor
+    /// e os desenha). Precisa de um driver que mapeie os buffers da GPU para a CPU (o Mesa
+    /// mapeia; o da NVIDIA não mapeia os ladrilhados, e a página fica sem quadro: o log
+    /// diz para abrir com `JANGADA_WPE_SHM=1`).
+    Cpu,
+}
+
+impl Ligacao {
+    /// O compositor recusou um buffer com o formato `fm`: ele sai da lista e o motor é
+    /// avisado (`trocar_formatos`); sem nenhum na lista, tudo pela CPU.
+    fn recusou(&mut self, fm: (u32, u64), simulado: bool) {
+        let antes = self.modo;
+        self.modo = recuar(&mut self.oferecidos, &mut self.recusados, fm);
+        if self.modo == Modo::Normal {
+            self.trocar_formatos = true;
+        }
+        let simulado = if simulado { " (simulado)" } else { "" };
+        let quem = format!("{}:{}", nome_formato(fm.0), nome_modificador(fm.1));
+        if self.modo == Modo::Cpu && antes != Modo::Cpu {
+            eprintln!("jangada: o compositor recusou o buffer DMA-BUF {quem} da página{simulado} e nenhum outro formato sobrou; as páginas passam a vir pela CPU (se ficarem sem quadro, abra com JANGADA_WPE_SHM=1)");
+        } else if self.modo == Modo::Normal {
+            eprintln!("jangada: o compositor recusou o buffer DMA-BUF {quem} da página{simulado}; o motor passa ao próximo formato ({} sobram)", self.oferecidos.len());
+        }
+        crate::plataforma::QUADRO_NOVO.set(true);
+    }
 }
 
 pub struct Gpu {
@@ -257,6 +318,24 @@ pub fn negociar() -> Result<Negociado, String> {
     Ok(Negociado { placa, formatos })
 }
 
+/// `JANGADA_WPE_RECUSAR_DMABUF` (teste do recuo): `1` recusa o primeiro formato e
+/// modificador que o motor usar (os outros passam), `todos` recusa todos.
+fn recusar_para_testar(fm: (u32, u64)) -> bool {
+    thread_local! {
+        static R: Option<String> = std::env::var("JANGADA_WPE_RECUSAR_DMABUF").ok();
+        static PRIMEIRO: Cell<Option<(u32, u64)>> = const { Cell::new(None) };
+    }
+    R.with(|r| match r.as_deref() {
+        Some("todos") => true,
+        Some(_) => PRIMEIRO.with(|p| {
+            let primeiro = p.get().unwrap_or(fm);
+            p.set(Some(primeiro));
+            primeiro == fm
+        }),
+        None => false,
+    })
+}
+
 /// A chave de um buffer do motor (guardada no próprio objeto).
 const CHAVE: &str = "jangada-gpu-buffer";
 
@@ -269,7 +348,7 @@ impl Gpu {
         let subcompositor: WlSubcompositor = globais.bind(&qh, 1..=1, ()).map_err(|_| "o compositor não tem wl_subcompositor".to_string())?;
         let viewporter: WpViewporter = globais.bind(&qh, 1..=1, ()).map_err(|_| "o compositor não tem wp_viewporter".to_string())?;
         let dmabuf: ZwpLinuxDmabufV1 = globais.bind(&qh, 3..=5, ()).map_err(|_| "o compositor não tem zwp_linux_dmabuf_v1".to_string())?;
-        let lig = Ligacao { qh: qh.clone(), compositor, subcompositor, viewporter, dmabuf, paginas: HashMap::new(), proxima: 1, depois: Vec::new(), falhou: false };
+        let lig = Ligacao { qh: qh.clone(), compositor, subcompositor, viewporter, dmabuf, paginas: HashMap::new(), proxima: 1, depois: Vec::new(), modo: Modo::Normal, oferecidos: Vec::new(), recusados: Vec::new(), trocar_formatos: false };
         Ok(Rc::new(Gpu {
             conn: conn.clone(),
             fila: RefCell::new(fila),
@@ -372,6 +451,13 @@ impl Gpu {
     /// quem chamou o devolve ao motor.
     pub fn apresentar(&self, id: u32, buffer: &BufferDMABuf, dano: &[[i32; 4]]) -> bool {
         self.limpar_soltos();
+        // Depois das recusas (`Modo`), o que não pode ir ao compositor vai pela CPU: o motor
+        // continua desenhando em DMA-BUF (o tipo é escolhido quando o processo da página
+        // nasce), e a janela lê os pixels dele.
+        let fm = (buffer.format(), buffer.modifier());
+        if self.modo() == Modo::Cpu || self.estado.borrow().recusados.contains(&fm) {
+            return false;
+        }
         // Sem `zwp_linux_explicit_synchronization`, a sincronização é a implícita do
         // DMA-BUF: a cerca do motor (se veio) só é fechada.
         let cerca = buffer.take_rendering_fence();
@@ -401,6 +487,12 @@ impl Gpu {
                 if let Some(p) = e.paginas.get_mut(&id) {
                     p.esperando = Some((chave, b, dano.to_vec()));
                 }
+            }
+            None if recusar_para_testar(fm) => {
+                // `JANGADA_WPE_RECUSAR_DMABUF`: faz de conta que o compositor recusou (o
+                // `failed` do `zwp_linux_buffer_params_v1`), para exercitar o recuo.
+                e.recusou(fm, true);
+                return false;
             }
             None => {
                 if depurar() {
@@ -477,9 +569,21 @@ impl Gpu {
         self.ultimo_quadro.get().is_some_and(|t| t.elapsed() < Duration::from_millis(300))
     }
 
-    /// O compositor recusou algum buffer (o log já disse qual).
-    pub fn falhou(&self) -> bool {
-        self.estado.borrow().falhou
+    /// O degrau do recuo em que está (o log diz quando muda).
+    pub fn modo(&self) -> Modo {
+        self.estado.borrow().modo
+    }
+
+    /// Os formatos oferecidos ao motor (vêm da negociação).
+    pub fn formatos_oferecidos(&self, formatos: Vec<(u32, u64)>) {
+        self.estado.borrow_mut().oferecidos = formatos;
+    }
+
+    /// Um formato recusado saiu da lista: os que sobram, para a display oferecer ao motor
+    /// (uma vez por troca).
+    pub fn tomar_troca_de_formatos(&self) -> Option<Vec<(u32, u64)>> {
+        let mut e = self.estado.try_borrow_mut().ok()?;
+        std::mem::take(&mut e.trocar_formatos).then(|| e.oferecidos.clone())
     }
 
     fn chave(&self, b: &Buffer) -> u64 {
@@ -520,6 +624,13 @@ impl Gpu {
             match a {
                 Acao::Desenhado(v, b) => v.buffer_rendered(&b),
                 Acao::Solto(v, b) => v.buffer_released(&b),
+                Acao::PelaCpu(v, b) => match v.downcast::<crate::plataforma::GloveView>() {
+                    Ok(gv) => gv.quadro_pela_cpu(b),
+                    Err(v) => {
+                        v.buffer_rendered(&b);
+                        v.buffer_released(&b);
+                    }
+                },
             }
         }
     }
@@ -626,16 +737,23 @@ impl Dispatch<ZwpLinuxBufferParamsV1, (u32, u64)> for Ligacao {
                 }
             }
             Event::Failed => {
-                eprintln!("jangada: o compositor recusou um buffer DMA-BUF da página (formato/modificador?); rode com JANGADA_WPE_SHM=1 para usar a CPU");
-                st.falhou = true;
+                let mut fm = None;
                 if let Some(r) = p.buffers.get_mut(&chave) {
                     r.falhou = true;
+                    fm = r.buffer.upgrade().and_then(|b| b.downcast::<BufferDMABuf>().ok()).map(|b| (b.format(), b.modifier()));
                 }
                 if p.esperando.as_ref().is_some_and(|e| e.0 == chave) {
                     let (_, b, _) = p.esperando.take().unwrap();
                     if let Some(v) = p.view.upgrade() {
-                        st.depois.push(Acao::Desenhado(v.clone(), b.clone()));
-                        st.depois.push(Acao::Solto(v, b));
+                        st.depois.push(Acao::PelaCpu(v, b));
+                    }
+                }
+                match fm {
+                    Some(fm) => st.recusou(fm, false),
+                    // O buffer já tinha saído: sem saber o formato, tudo pela CPU.
+                    None => {
+                        st.oferecidos.clear();
+                        st.modo = Modo::Cpu;
                     }
                 }
             }
@@ -692,6 +810,25 @@ mod testes {
         assert_eq!(nome_modificador(0x0300_0000_004f_e010), "NVIDIA:0x4fe010");
         assert_eq!(nome_modificador(0x0200_0000_0000_1234), "AMD:0x1234");
         assert_eq!(nome_modificador(0x7f00_0000_0000_0001), "0x7f00000000000001");
+    }
+
+    #[test]
+    fn recuo_tira_o_recusado_e_desiste_na_terceira() {
+        let (a, b, c, e) = ((1, 10), (1, 11), (2, 0), (2, 1));
+        let mut oferecidos = vec![a, b, c, e];
+        let mut recusados = Vec::new();
+        assert_eq!(recuar(&mut oferecidos, &mut recusados, a), Modo::Normal);
+        assert_eq!(oferecidos, vec![b, c, e]);
+        // O mesmo de novo (um buffer que ainda estava a caminho) não conta duas vezes.
+        assert_eq!(recuar(&mut oferecidos, &mut recusados, a), Modo::Normal);
+        assert_eq!(recuar(&mut oferecidos, &mut recusados, b), Modo::Normal);
+        assert_eq!(oferecidos, vec![c, e]);
+        // O terceiro diferente: tudo pela CPU.
+        assert_eq!(recuar(&mut oferecidos, &mut recusados, c), Modo::Cpu);
+        assert!(oferecidos.is_empty());
+        // Com um só oferecido, a primeira recusa já leva à CPU.
+        let mut so_um = vec![a];
+        assert_eq!(recuar(&mut so_um, &mut Vec::new(), a), Modo::Cpu);
     }
 
     #[test]

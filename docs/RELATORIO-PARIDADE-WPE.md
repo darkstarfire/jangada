@@ -293,6 +293,46 @@ Com `JANGADA_WPE_DEBUG=1`, cada etapa vai para o terminal ("botão direito na p�
 motor pediu", "N itens pedidos ao Glove" ou "sem o Glove"): se o menu faltar de novo, o
 log diz onde o caminho parou.
 
+### 7.4 As três lacunas: copiar em iframe de outro site, PDF de página longa e o buffer recusado
+Conferido sem tela (labwc na NVIDIA, mouse virtual, um Glove falso para o menu).
+
+**Copiar e recortar em qualquer frame.** O motor não tinha onde pôr o que copia: a
+`GloveDisplay` não dava uma `WPEClipboard` (`get_clipboard`), então a Jangada lia a seleção
+por JavaScript, que não entra num iframe de outro site. Agora a display dá a
+`WPEClipboard` comum (`plataforma::area_de_transferencia`); quando o motor a muda
+(`change-count`), o texto vai para a área de transferência do glove-ui. Copiar e Recortar
+(Ctrl+C/X, o menu) são os comandos do próprio motor (`execute_editing_command`), que valem
+no frame em foco, num campo ou num texto rico; o `execCommand('copy')` e o
+`navigator.clipboard` da página também chegam ao sistema. O menu de contexto mostra
+Copiar quando o motor diz que há seleção (`Contexto::tem_selecao`), mesmo sem o script
+ler o texto. Conferido: uma palavra num iframe `data:` copiada e colada numa `textarea`
+(pela área de transferência do compositor), e o texto do documento principal também.
+
+**PDF de página longa.** O WPE não tem `WebKitPrintOperation` (a `libWPEWebKit` só exporta
+`webkit_settings_*_print_backgrounds`), então o PDF continua sendo imagem. O `pdf.rs`
+virou um montador que recebe a página em faixas e fecha cada folha A4 assim que enche.
+Uma página de até 64 MB de pixels sai de uma captura só (como antes, sem a cópia extra
+dos bytes); uma maior sai tela por tela: a página rola, só a parte nova de cada tela entra,
+os elementos `fixed`/`sticky` aparecem só na primeira, e no fim a página volta para onde
+estava (até 400 telas). A compressão roda numa thread à parte. Medido numa página de
+60 000 px: memória de pico de 630 MB para 130 MB, o mesmo PDF byte a byte (38 folhas), uns
+12 s; com um cabeçalho fixo, ele sai só na primeira folha e o conteúdo segue sem buraco.
+
+**Buffer DMA-BUF recusado pelo compositor.** Antes o buffer voltava ao motor e a página
+sumia de vez. Agora o formato e modificador recusado sai da lista e a janela do motor dá os
+que sobram às páginas (`GloveToplevel::get_preferred_buffer_formats`, porque a
+`WPEDisplay` guarda os dela para sempre; `preferred_buffer_formats_changed`): o motor
+refaz os buffers com o próximo e continua pela GPU. Uma página parada recebe um quadro
+novo (um pixel a menos de altura, desfeito no quadro seguinte). Na terceira recusa, tudo
+vai pela CPU: a janela lê os pixels do motor (`import_to_pixels`) e os desenha. Conferido
+com `JANGADA_WPE_RECUSAR_DMABUF=1` (o compositor de mentira recusa o primeiro formato):
+`XR24:NVIDIA:0xcdb014` recusado, o motor passa para `0x4fe014`, a página volta pela GPU
+e o clique funciona. Limite: na NVIDIA o driver não mapeia para a CPU um buffer
+ladrilhado (`gbm_bo_map failed`), então o último degrau deixa a página sem quadro (o log
+diz para abrir com `JANGADA_WPE_SHM=1`); num driver Mesa o mapeamento existe, mas não foi
+conferido aqui. Pedir buffers lineares (`BufferFormatUsage::Mapping`) não serve na NVIDIA:
+o GBM dela recusa criá-los (`Invalid argument`).
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa: a lista das fases 0 a 3 (página pela GPU, cliques,
    rolagem, teclas e acentos, colar, `<select>`, enviar arquivo, janelinha, tela cheia), o
@@ -306,7 +346,9 @@ log diz onde o caminho parou.
    Glove tiver o protocolo.
 4. O PR do glove-ui (`jangada/wpe-dmabuf`) para o repositório de origem, ou o fork como
    endereço oficial do submódulo.
-5. Os workflows do GitHub com o motor WPE (hoje só o WebKitGTK), a compilação do
+5. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
+   leitura do buffer pela GPU (EGL) no lugar do `gbm_bo_map`.
+6. Os workflows do GitHub com o motor WPE (hoje só o WebKitGTK), a compilação do
    `ci/motor-slackware.sh` com `JANGADA_MOTOR_TIPO=wpe` rodada uma vez, e conferir se o
    `wpewebkit` das distribuições traz a WPE Platform.
 
@@ -453,9 +495,9 @@ Legenda:
 | Notificações da página | **Feito** | `connect_show_notification` |
 | Processo da página caiu (recuperar) | **Feito** | `connect_web_process_terminated` |
 | Código-fonte (Ctrl+U) | **Feito** | `motor::codigo_fonte` |
-| Imprimir / salvar PDF (Ctrl+P, `window.print()`) | **Parcial** | `src/wpe/pdf.rs`: o `snapshot` em folhas A4, conferido com `pdfinfo`. O texto do PDF não é selecionável (é imagem). `window.print()` vira mensagem à Jangada. Página muito longa: o documento inteiro numa imagem só (memória, tamanho máximo); não testado |
+| Imprimir / salvar PDF (Ctrl+P, `window.print()`) | **Pronto** | `src/wpe/pdf.rs`: folhas A4 montadas em faixas. Uma captura só até 64 MB de pixels; acima disso, tela por tela (com os fixos só na primeira), memória limitada (7.4). O texto do PDF não é selecionável (é imagem; o WPE não tem `PrintOperation`). `window.print()` vira mensagem à Jangada |
 | Ferramentas do desenvolvedor (Ctrl+Shift+I) | **Parcial** | Inspetor remoto numa aba. A página não se registra nele com o sandbox ligado (o D-Bus é bloqueado) |
-| Buffer recusado pela GPU durante o uso | **Em aberto** | `failed` devolve o buffer e avisa no log; não troca para SHM e nunca foi exercitado |
+| Buffer recusado pela GPU durante o uso | **Parcial** | O formato recusado sai da lista e o motor passa ao próximo, pela GPU (conferido com a recusa simulada). Na terceira, pela CPU: funciona onde o driver mapeia o buffer (Mesa, não conferido); na NVIDIA a página fica sem quadro (7.4) |
 
 ### 4.2 Ponte JS ↔ Jangada e extensões
 
@@ -484,7 +526,7 @@ Legenda:
 | Ajustes e página inicial | **Feito** | Independem do motor |
 | Apagar dados de navegação | **Feito** | Pela ffi (o `clear` da crate não faz nada) |
 | Copiar imagem | **Feito** | `ui.copy_files`: o glove-ui oferece PNG e o arquivo |
-| Área de transferência da página (Ctrl+C/V no site) | **Parcial** | Copiar e colar texto e arquivos pelo glove-ui (`motor_wpe`, `area_de_transferencia`). Copiar lê a seleção por JS, descendo por shadow roots e iframes do mesmo site; num iframe de outro site não pega nada (falta uma `WPEClipboard`). O `navigator.clipboard` da página não chega ao sistema |
+| Área de transferência da página (Ctrl+C/V no site) | **Pronto** | Copiar e Recortar pelo motor, em qualquer frame (também num iframe de outro site), por uma `WPEClipboard` da display; `execCommand('copy')` e `navigator.clipboard` chegam ao sistema; colar texto e arquivos pelo glove-ui (7.4) |
 | Vídeo | **Parcial** | O YouTube toca (medido sem tela: 47% no `WPEWebProcess`); 1080p com tela não medido |
 | Áudio, WebRTC, MSE, EME | **Em aberto** | GStreamer ligado ao `libWPEWebKit`; não testados |
 | Corretor ortográfico (pt_BR, en_US) | **Feito** | O WPE do sistema liga o `enchant-2` |

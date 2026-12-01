@@ -1650,7 +1650,7 @@ impl Navegador {
         if c.editable {
             itens.push(MenuItem::new("ctx-recortar", tr!("Recortar"), ""));
         }
-        if c.editable || !c.selection.is_empty() {
+        if c.editable || c.tem_selecao || !c.selection.is_empty() {
             itens.push(MenuItem::new("ctx-copiar", tr!("Copiar"), ""));
         }
         if c.editable {

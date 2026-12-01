@@ -554,8 +554,9 @@ sistema foi recompilado assim e instalado, e grava `/usr/bin/bwrap` (o
 - Redimensionar a janela: durante o arraste o buffer antigo é esticado até o motor
   mandar o do tamanho novo (o `wp_viewport` já tem o tamanho novo).
 - A CPU rolando uma página real (YouTube, notícias): a medida acima é uma animação simples.
-- O `failed` do compositor (buffer recusado) não aconteceu aqui: o caminho está escrito
-  mas não exercitado.
+- O `failed` do compositor (buffer recusado) nunca aconteceu de verdade aqui. O recuo (o
+  formato recusado sai, o motor passa ao próximo; na terceira, pela CPU) foi exercitado
+  com a recusa simulada (`JANGADA_WPE_RECUSAR_DMABUF=1` ou `=todos`; relatório, 7.4).
 - O que o glove-ui desenha por cima da área da página (qualquer coisa desenhada no
   `Canvas` ali) fica **embaixo** da subsuperfície. O erro de carregamento vai numa
   faixa entre a barra e a página; as listas e menus do glove-ui são superfícies

@@ -892,6 +892,7 @@ fn ligar(p: &Shared, view: &WebView) {
                 y: y.round() as i32,
                 link: if hit.context_is_link() { hit.link_uri().map(|u| u.to_string()).unwrap_or_default() } else { String::new() },
                 selection: String::new(),
+                tem_selecao: hit.context_is_selection(),
                 editable: hit.context_is_editable(),
                 image: if hit.context_is_image() { hit.image_uri().map(|u| u.to_string()).unwrap_or_default() } else { String::new() },
             };

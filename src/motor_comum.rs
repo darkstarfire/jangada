@@ -36,6 +36,9 @@ pub struct Contexto {
     pub y: i32,
     pub link: String,
     pub selection: String,
+    /// O motor diz que há texto escolhido, mesmo quando o script não o lê (um iframe de
+    /// outro site): Copiar aparece e copia pelo motor.
+    pub tem_selecao: bool,
     pub editable: bool,
     pub image: String,
 }
