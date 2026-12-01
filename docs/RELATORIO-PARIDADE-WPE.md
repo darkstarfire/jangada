@@ -359,6 +359,38 @@ nos dois backends, nos menus de contexto e no `COPIAR`), com teste. Conferido no
 a variável: a barra mostra Arquivo, Editar, Visualizar, Downloads, Histórico, Favoritos e
 Extensões.
 
+### 7.6 Rolar rápido nos comentários do YouTube
+O relato era a aba congelar ao rolar rápido, para cima e para baixo, nos comentários de
+um vídeo. Testado sem tela (rajadas de 300 a 2 000 eventos de roda e 1 500 de touchpad) e
+no Glove de verdade (cliques de roda pelo X11, também com o uBlockTube do perfil da
+pessoa): a aba não congelou. Na sessão do Glove, com a pessoa rolando com o mouse, ela
+"segurava" e voltava, com o `WPEWebProcess` subindo a uns 40% e a 1,3–1,5 GB.
+
+O que o log quadro a quadro (`JANGADA_WPE_DEBUG=2`) dessa sessão mostrou: os 11 201
+quadros que o motor entregou foram todos mostrados pelo Glove, no máximo 69 ms depois; as
+seguradas são intervalos de até 4,2 s em que o motor não entregou quadro, com o processo
+da página ocupado (sem "não responde"). Ou seja, não é a Jangada nem o compositor: é a
+thread principal da página (o YouTube montando comentários). A rolagem assíncrona do
+WebKit está ligada no WPE do sistema (`ENABLE_ASYNC_SCROLLING`), mas onde a página tem
+ouvintes de roda que não são passivos a rolagem espera pela thread principal.
+
+Medido sem tela, a mesma rajada de 900 eventos nos comentários (build de depuração):
+
+| | CPU do processo da página | quadros/s | maior pausa | memória |
+|---|---|---|---|---|
+| escudos + uBlockTube | 105% | 45 | 32 ms | 1 073 MB |
+| sem escudos, com uBlockTube | 96% | 45 | 35 ms | 952 MB |
+| escudos, sem extensão | 94% | 44 | 31 ms | 969 MB |
+| sem escudos nem extensão | 97% | 46 | 25 ms | 881 MB |
+
+Os escudos (as regras e a folha cosmética) e o uBlockTube quase não mudam o custo. E o
+porte não pesa mais que o motor de hoje: em release, na mesma rajada, o WebKitGTK gastou
+141–150% de CPU e 1 531–1 705 MB no processo da página; o WPE, 122–125% e 977–991 MB.
+O "congelar" de antes não se repetiu com este binário (as correções de entrada e da GLib
+da 7.1 e da 7.2 vieram depois do primeiro teste); se voltar, a Jangada agora avisa no
+terminal quando o processo da página deixa de responder e quando volta
+(`is-web-process-responsive`), com o endereço.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa: a lista das fases 0 a 3 (página pela GPU, cliques,
    rolagem, teclas e acentos, colar, `<select>`, enviar arquivo, janelinha, tela cheia), o

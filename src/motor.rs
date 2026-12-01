@@ -1111,6 +1111,16 @@ fn ligar(p: &Shared, view: &WebView) {
         std::thread::spawn(move || notificar(&titulo, &corpo));
         true
     });
+    // O processo da página parou de responder (um script preso, a página travada): fica no
+    // terminal, com a hora e o endereço, para achar o que trava (e quando volta).
+    view.connect_is_web_process_responsive_notify(|v| {
+        let u = v.uri().map(|u| u.to_string()).unwrap_or_default();
+        if v.is_web_process_responsive() {
+            eprintln!("jangada: o processo da página voltou a responder ({u})");
+        } else {
+            eprintln!("jangada: o processo da página não responde ({u})");
+        }
+    });
     // O processo da página caiu (memória, falha): recarrega.
     {
         let c = com_pagina.clone();
