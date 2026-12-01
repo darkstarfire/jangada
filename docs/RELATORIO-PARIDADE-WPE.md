@@ -19,6 +19,7 @@ O resumo:
 | 1: o motor WPE com a superfície do `motor.rs` | **Feita** (o navegador inteiro compila e abre no WPE) | ver 1.1 |
 | 2: a janela do navegador inteira no WPE | **Feita** (falta a conferência com a mão) | ver 2.1 |
 | 3: entrada e laço de eventos | **Feita**, menos IME e toque (o Glove não oferece) | ver 3.1 |
+| 4: lacunas do WPE | **Feita**: imprimir/PDF e copiar imagem; inspetor parcial (o sandbox) | ver 4.1 |
 
 ### 0.1 Fase 0
 - `src/wpe/entrada.rs`: sem a escala (coordenadas e rolagem em pontos, como a plataforma
@@ -91,6 +92,26 @@ O resumo:
   (`wayland-info`), então o `GloveIme` continua vazio; toque: o seat desta máquina não
   tem toque e o glove-ui não trata `wl_touch` (não dá para conferir aqui).
 - Testes: GTK 33, WPE 41 (+2: tecla morta, atalho engolido), glove-ui 13.
+
+### 4.1 Fase 4
+- **Imprimir e salvar em PDF** (Ctrl+P, menu, e o `window.print()` da página): o
+  `snapshot` do documento inteiro vira um PDF em folhas A4 (`src/wpe/pdf.rs`: a página em
+  fatias, imagens RGB com `FlateDecode`); para imprimir, a folha Imprimir do glove-ui manda
+  o PDF ao CUPS, como no GTK. Conferido: uma página longa deu 2 folhas A4 válidas
+  (`pdfinfo`), com o conteúdo certo. Limite: o texto do PDF não fica selecionável (é a
+  imagem da página).
+- `window.print()`: um script no começo de cada página troca o `print` por uma mensagem à
+  Jangada (o WPE não tem o sinal `print`).
+- **Ferramentas do Desenvolvedor**: o WPE não abre o inspetor numa janela; com elas
+  ligadas nas Preferências (ou com `--debug PORTA`), o inspetor remoto do motor sobe num
+  servidor só deste computador e o Ctrl+Shift+I o abre numa aba. **Parcial**: o servidor
+  responde, mas o processo da página não se registra nele (`RemoteInspector failed to
+  connect … This call is not available inside the sandbox`: o sandbox do WebKit bloqueia
+  o D-Bus do processo da página até o servidor). Só aparece com o sandbox desligado
+  (`WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`), o que a Jangada não faz.
+- **Copiar imagem**: o arquivo da imagem vai para a área de transferência do glove-ui
+  (`ui.copy_files`), que oferece a imagem em PNG e o arquivo.
+- Testes: WPE 45 (+4 do PDF), GTK 33.
 
 ## 1. Estado do Git
 

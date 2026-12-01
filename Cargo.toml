@@ -21,7 +21,7 @@ default = ["motor-gtk"]
 motor-gtk = ["dep:webkit6", "glove-ui/gtk"]
 # O motor novo: o WPE WebKit 2.54 com a plataforma da Jangada (WPE Platform API) e o
 # glove-ui em Wayland puro.
-motor-wpe = ["dep:wpe-webkit", "dep:wpe-platform", "dep:glib", "dep:gio", "dep:soup", "dep:wayland-protocols", "dep:libc"]
+motor-wpe = ["dep:wpe-webkit", "dep:wpe-platform", "dep:glib", "dep:gio", "dep:soup", "dep:wayland-protocols", "dep:libc", "dep:miniz_oxide"]
 
 [dependencies]
 # O motor: o WebKitGTK 6.0 (GTK 4), o da distribuição.
@@ -40,6 +40,8 @@ soup = { package = "soup3", version = "0.9", optional = true }
 # wayland-client do glove-ui (`glove_ui::wayland_client`) e os protocolos da janela.
 wayland-protocols = { version = "0.32", features = ["client"], optional = true }
 libc = { version = "0.2", optional = true }
+# Imprimir e salvar em PDF no WPE (a página em imagens comprimidas num PDF).
+miniz_oxide = { version = "0.8", optional = true }
 glove-config = { path = "ui/crates/config" }
 # O motor de bloqueio do Brave (EasyList, EasyPrivacy, filtros cosméticos).
 # O chaveiro do sistema (Secret Service): as senhas guardadas e a chave do Chrome.

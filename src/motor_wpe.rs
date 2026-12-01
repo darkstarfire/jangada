@@ -120,6 +120,21 @@ pub fn nova_pagina(view: &WebView, _p: &Rc<RefCell<Pagina>>) {
         pedir_quadro();
         true
     });
+    // window.print(): o motor do WPE não imprime sozinho; a página chama a Jangada (um
+    // canal no mundo da página: só pede a folha Imprimir, como o print() faz em qualquer
+    // navegador).
+    if let Some(ucm) = view.user_content_manager() {
+        if ucm.register_script_message_handler(CANAL_IMPRIMIR, None) {
+            let v = view.downgrade();
+            ucm.connect_script_message_received(Some(CANAL_IMPRIMIR), move |_, _| {
+                if let Some(v) = v.upgrade() {
+                    crate::motor::imprimir(&v, &crate::ajustes::pasta());
+                }
+            });
+        }
+        let js = format!("window.print=function(){{try{{window.webkit.messageHandlers.{CANAL_IMPRIMIR}.postMessage('')}}catch(e){{}}}};");
+        ucm.add_script(&wk::UserScript::new(&js, wk::UserContentInjectedFrames::TopFrame, wk::UserScriptInjectionTime::Start, &[], &[]));
+    }
     view.connect_run_file_chooser(|v, req| {
         let velho = ARQUIVO.with(|a| a.borrow_mut().replace((v.downgrade(), req.clone(), false)));
         if let Some((_, r, _)) = velho {
@@ -129,6 +144,9 @@ pub fn nova_pagina(view: &WebView, _p: &Rc<RefCell<Pagina>>) {
         true
     });
 }
+
+/// O canal do `window.print()` (no mundo da página).
+const CANAL_IMPRIMIR: &str = "jangadaImprimir";
 
 /// Um item da lista de um `<select>`: (texto, pode escolher, é o escolhido, é título de
 /// grupo).
@@ -266,16 +284,66 @@ pub fn copiar_arquivo_de_imagem(caminho: &Path) -> bool {
     true
 }
 
-/// Imprimir e salvar em PDF: o WPE não tem `PrintOperation` (docs/PORTE-WPE.md, fase 4).
-pub fn para_pdf(_view: &WebView, _destino: &Path, imprimir: bool) {
-    let msg = if imprimir { glove_config::tr!("Imprimir ainda não funciona com o motor WPE.") } else { glove_config::tr!("Salvar em PDF ainda não funciona com o motor WPE.") };
-    AVISOS.with(|a| a.borrow_mut().push(msg.to_string()));
-    pedir_quadro();
+/// Imprimir e salvar em PDF. O WPE não tem `PrintOperation`: a página inteira vira uma
+/// imagem (`snapshot` do documento) e a imagem vira um PDF em folhas A4 (`pdf.rs`). Para
+/// imprimir, a folha Imprimir do glove-ui manda o PDF para a impressora (CUPS), como no
+/// GTK.
+pub fn para_pdf(view: &WebView, destino: &Path, imprimir: bool) {
+    let destino = destino.to_path_buf();
+    let falhou = move || {
+        let msg = if imprimir { glove_config::tr!("Não foi possível preparar a impressão.") } else { glove_config::tr!("Não foi possível salvar o PDF.") };
+        AVISOS.with(|a| a.borrow_mut().push(msg.to_string()));
+        pedir_quadro();
+    };
+    view.snapshot(wk::SnapshotRegion::FullDocument, wk::SnapshotOptions::NONE, None::<&gio::Cancellable>, move |r| {
+        let Ok(im) = r else { return falhou() };
+        let (w, h, linha) = (im.width().max(0) as usize, im.height().max(0) as usize, im.stride() as usize);
+        let Some(bytes) = im.as_bytes() else { return falhou() };
+        let bytes = bytes.to_vec();
+        glib::MainContext::default().spawn_local(async move {
+            let caminho = destino.clone();
+            let ok = gio::spawn_blocking(move || std::fs::write(&caminho, crate::pdf::de_imagem(&bytes, w, h, linha)).is_ok()).await.unwrap_or(false);
+            if !ok {
+                return falhou();
+            }
+            if imprimir {
+                crate::motor::IMPRIMIR.with(|i| *i.borrow_mut() = Some(destino.clone()));
+            } else {
+                let nome = destino.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                AVISOS.with(|a| a.borrow_mut().push(glove_config::tr!("PDF salvo em Downloads: {}", nome)));
+            }
+            pedir_quadro();
+        });
+    });
 }
 
-/// As Ferramentas do Desenvolvedor: o WPE não tem o inspetor numa janela (fase 4).
+thread_local! {
+    /// A porta do inspetor remoto (`WEBKIT_INSPECTOR_HTTP_SERVER`), se ligado ao abrir.
+    static INSPETOR: Cell<Option<u16>> = const { Cell::new(None) };
+}
+
+/// Antes de o motor subir (só no começo do `main`, sem outras threads): com as Ferramentas
+/// do Desenvolvedor ligadas, o inspetor do motor fica num servidor HTTP só deste computador
+/// (o WPE não abre o inspetor numa janela). `porta`: a do `--debug`, ou uma livre.
+pub fn preparar_inspetor(porta: Option<u16>, ligadas: bool) -> Option<u16> {
+    let porta = match porta {
+        Some(p) => p,
+        None if ligadas => std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok()?.port(),
+        None => return None,
+    };
+    INSPETOR.set(Some(porta));
+    Some(porta)
+}
+
+/// As Ferramentas do Desenvolvedor: o inspetor remoto do motor numa aba nova (a lista das
+/// páginas; escolhida uma, o inspetor dela).
 pub fn inspecionar(_view: &WebView) {
-    AVISOS.with(|a| a.borrow_mut().push(glove_config::tr!("As Ferramentas do Desenvolvedor ainda não abrem com o motor WPE.").to_string()));
+    match INSPETOR.get() {
+        Some(p) => {
+            crate::motor::NOVAS_ABAS.with(|n| n.borrow_mut().push((format!("http://127.0.0.1:{p}/"), false, None)));
+        }
+        None => AVISOS.with(|a| a.borrow_mut().push(glove_config::tr!("Ligue as Ferramentas do Desenvolvedor nas Preferências e reabra a Jangada.").to_string())),
+    }
     pedir_quadro();
 }
 

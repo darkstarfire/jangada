@@ -34,6 +34,9 @@ mod gpu;
 #[cfg(feature = "motor-wpe")]
 mod motor_wpe;
 #[cfg(feature = "motor-wpe")]
+#[path = "wpe/pdf.rs"]
+mod pdf;
+#[cfg(feature = "motor-wpe")]
 #[path = "wpe/plataforma.rs"]
 mod plataforma;
 
@@ -4211,6 +4214,19 @@ fn main() -> std::process::ExitCode {
         eprintln!("jangada: depuração em http://127.0.0.1:{p} (só neste computador)");
     }
     let aj = Ajustes::carregar();
+    // WPE: o inspetor do motor só existe remoto; com as Ferramentas do Desenvolvedor
+    // ligadas, ele fica num servidor deste computador (aberto numa aba pelo Ctrl+Shift+I).
+    #[cfg(feature = "motor-wpe")]
+    if pedida.is_none() {
+        if let Some(p) = motor_wpe::preparar_inspetor(None, aj.ferramentas_dev) {
+            // Segurança: como acima (o motor ainda não subiu).
+            unsafe { std::env::set_var("WEBKIT_INSPECTOR_HTTP_SERVER", format!("127.0.0.1:{p}")) };
+        }
+    }
+    #[cfg(feature = "motor-wpe")]
+    if let Some(p) = pedida {
+        motor_wpe::preparar_inspetor(Some(p), true);
+    }
     aj.aplicar();
     let favoritos = ajustes::favoritos();
     let dados = pasta_dados();

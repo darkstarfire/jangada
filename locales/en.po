@@ -853,11 +853,5 @@ msgstr "The torrent helper did not start."
 msgid "Limpar Buscas Recentes"
 msgstr "Clear Recent Searches"
 
-msgid "Imprimir ainda não funciona com o motor WPE."
-msgstr "Printing does not work with the WPE engine yet."
-
-msgid "Salvar em PDF ainda não funciona com o motor WPE."
-msgstr "Saving as PDF does not work with the WPE engine yet."
-
-msgid "As Ferramentas do Desenvolvedor ainda não abrem com o motor WPE."
-msgstr "The Developer Tools do not open with the WPE engine yet."
+msgid "Ligue as Ferramentas do Desenvolvedor nas Preferências e reabra a Jangada."
+msgstr "Turn on the Developer Tools in Preferences and reopen Jangada."

@@ -2159,6 +2159,7 @@ dependencies = [
  "glove-ui",
  "libc",
  "librqbit",
+ "miniz_oxide 0.8.9",
  "pbkdf2",
  "regex",
  "rusqlite",

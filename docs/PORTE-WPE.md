@@ -363,6 +363,11 @@ param num `compile_error!` do `main.rs`.
     (um arquivo por vez).
   - o ícone do site: `page-icons` (o WPE não tem `favicon`); a cor de fundo: `WebKitColor`
     pela ffi.
+  - imprimir e PDF: o `snapshot` do documento inteiro vira um PDF A4 (`wpe/pdf.rs`); o
+    `window.print()` da página é trocado por uma mensagem à Jangada.
+  - inspetor: só o remoto (`WEBKIT_INSPECTOR_HTTP_SERVER`, ligado ao abrir se as
+    Ferramentas do Desenvolvedor estiverem ligadas), aberto numa aba; o sandbox do WebKit
+    impede o processo da página de se registrar nele (ver o relatório, 4.1).
   - a tela cheia: a `GloveToplevel` (a janela, para o motor) recebe o pedido da página e o
     passa à janela (`Ui::set_fullscreen`); quando o compositor confirma
     (`Ui::is_fullscreen`), o estado `FULLSCREEN` volta ao motor, que só então segue.
