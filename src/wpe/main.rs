@@ -36,6 +36,9 @@ use plataforma::depurar;
 
 /// A altura da barra de endereço.
 const BARRA_H: f32 = 40.0;
+/// A faixa do aviso de erro, entre a barra e a página (fora da subsuperfície da página:
+/// o que o glove-ui desenha embaixo dela não aparece).
+const ERRO_H: f32 = 26.0;
 
 struct JangadaWpe {
     /// Mantém a sessão e a plataforma vivas enquanto a janela existir.
@@ -138,8 +141,18 @@ impl App for JangadaWpe {
             }
         }
 
+        // O aviso de erro, numa faixa própria (a página desce enquanto ele existir).
+        let topo = match &erro {
+            Some((u, m)) => {
+                ui.c.fill_rect(0.0, BARRA_H, w, ERRO_H, &solid(rgba(253, 236, 234, 255)));
+                ui.fonts.draw(ui.c, &format!("{u}: {m}"), 12.0, BARRA_H + 17.0, 13.0, false, rgba(160, 30, 30, 255));
+                BARRA_H + ERRO_H
+            }
+            None => BARRA_H,
+        };
+
         // A página.
-        let area = Rect::new(0.0, BARRA_H, w, (h - BARRA_H).max(1.0));
+        let area = Rect::new(0.0, topo, w, (h - topo).max(1.0));
         aba.redimensionar(area.w, area.h, escala);
         let Some(sup) = aba.superficie() else { return };
         if let Some((g, id)) = sup.gpu() {
@@ -155,9 +168,6 @@ impl App for JangadaWpe {
             Some(q) => ui.c.blit_pixmap(q, area.x, area.y),
             None => ui.c.fill_rect(area.x, area.y, area.w, area.h, &solid(rgba(255, 255, 255, 255))),
         }
-        if let Some((u, m)) = erro {
-            ui.fonts.draw(ui.c, &format!("{u}: {m}"), 16.0, area.y + 24.0, 13.0, false, rgba(160, 30, 30, 255));
-        }
         if area.contains(ui.pointer()) {
             ui.set_cursor(match sup.cursor().as_str() {
                 "pointer" => Cursor::Hand,
@@ -166,7 +176,7 @@ impl App for JangadaWpe {
             });
         }
         let teclado = !ui.has_focus();
-        self.entrada.encaminhar(ui, sup.upcast_ref(), area, escala, teclado);
+        self.entrada.encaminhar(ui, sup.upcast_ref(), area, teclado);
     }
 
     /// O WPE despacha tudo pela GLib, e o glove-ui (Wayland) dorme no calloop: por

@@ -167,9 +167,16 @@ fn ligar(view: &WebView, estado: &Rc<RefCell<Estado>>) {
     }
     {
         let c = com.clone();
-        view.connect_load_changed(move |_, ev| {
+        view.connect_load_changed(move |v, ev| {
             if ev == LoadEvent::Started {
-                c(&|e| e.erro = None);
+                // A página de erro do próprio WebKit carrega com o endereço que falhou: o
+                // aviso só sai quando a navegação é para outro lugar.
+                let u = v.uri().map(|u| u.to_string()).unwrap_or_default();
+                c(&|e| {
+                    if e.erro.as_ref().is_some_and(|(falhou, _)| *falhou != u) {
+                        e.erro = None;
+                    }
+                });
             }
         });
     }

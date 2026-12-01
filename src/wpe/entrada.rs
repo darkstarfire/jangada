@@ -31,9 +31,22 @@ const BTN_ESQUERDO: u32 = 0x110;
 const BTN_DIREITO: u32 = 0x111;
 const BTN_MEIO: u32 = 0x112;
 
-/// O sentido da rolagem: no glove-ui, positivo é para baixo; no WebKit, positivo rola
-/// para cima. (Conferir com o WPE rodando: docs/PORTE-WPE.md.)
+/// O sentido da rolagem: no glove-ui (a soma dos `wl_pointer.axis`), positivo é para
+/// baixo; no WPE, positivo rola para cima (a plataforma Wayland do próprio WPE inverte o
+/// eixo do mesmo jeito, `WPEWaylandSeat.cpp`).
 const SINAL_ROLAGEM: f64 = -1.0;
+
+/// O ponto do mouse na página: coordenadas da janela (pontos) menos a origem da área. A
+/// `WPEView` está em pontos (a escala da tela vai pelo `WPEToplevel`), como os eventos
+/// da plataforma Wayland do WPE, que usam as coordenadas da superfície.
+fn na_pagina(mouse: (f32, f32), area: Rect) -> (f64, f64) {
+    ((mouse.0 - area.x) as f64, (mouse.1 - area.y) as f64)
+}
+
+/// A rolagem do quadro (pontos, positivo para baixo) como o WPE quer.
+fn rolagem(rx: f32, ry: f32) -> (f64, f64) {
+    (rx as f64 * SINAL_ROLAGEM, ry as f64 * SINAL_ROLAGEM)
+}
 
 impl Entrada {
     fn agora(&self) -> u32 {
@@ -41,13 +54,12 @@ impl Entrada {
     }
 
     /// Manda para a página `view` (na área `area` da janela, em pontos) o que aconteceu
-    /// neste quadro. `escala`: pixels por ponto (a página está em pixels, veja `aba.rs`).
-    /// `teclado`: o teclado está na página (e não num campo do glove-ui).
-    pub fn encaminhar(&mut self, ui: &Ui, view: &View, area: Rect, escala: f32, teclado: bool) {
+    /// neste quadro. `teclado`: o teclado está na página (e não num campo do glove-ui).
+    pub fn encaminhar(&mut self, ui: &Ui, view: &View, area: Rect, teclado: bool) {
         let t = self.agora();
         let (mx, my) = ui.pointer();
         let dentro = ui.pointer_inside() && area.contains((mx, my));
-        let (x, y) = (((mx - area.x) * escala) as f64, ((my - area.y) * escala) as f64);
+        let (x, y) = na_pagina((mx, my), area);
         let nenhum = Modifiers::empty();
         let fonte = InputSource::Mouse;
 
@@ -57,7 +69,7 @@ impl Entrada {
             self.dentro = dentro;
         }
         if dentro && (mx, my) != self.pos {
-            let (dx, dy) = if self.pos.0 < 0.0 { (0.0, 0.0) } else { (((mx - self.pos.0) * escala) as f64, ((my - self.pos.1) * escala) as f64) };
+            let (dx, dy) = if self.pos.0 < 0.0 { (0.0, 0.0) } else { ((mx - self.pos.0) as f64, (my - self.pos.1) as f64) };
             view.event(&Event::pointer_move_new(EventType::PointerMove, view, fonte, t, nenhum, x, y, dx, dy));
         }
         self.pos = (mx, my);
@@ -87,10 +99,10 @@ impl Entrada {
                 }
                 _ => {}
             }
-            let (rx, ry) = (ui.scroll_x_in(area) as f64, ui.scroll_in(area) as f64);
+            let (rx, ry) = (ui.scroll_x_in(area), ui.scroll_in(area));
             if rx != 0.0 || ry != 0.0 {
-                let k = escala as f64 * SINAL_ROLAGEM;
-                view.event(&Event::scroll_new(view, fonte, t, nenhum, rx * k, ry * k, true, false, x, y));
+                let (dx, dy) = rolagem(rx, ry);
+                view.event(&Event::scroll_new(view, fonte, t, nenhum, dx, dy, true, false, x, y));
             }
         }
 
@@ -169,6 +181,20 @@ fn keysym_do_caractere(c: char) -> u32 {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn ponto_em_pontos_sem_escala() {
+        // A área da página começa embaixo da barra (40 pt); o mouse em (100, 140) da janela
+        // é (100, 100) da página, em qualquer escala da tela.
+        let area = Rect::new(0.0, 40.0, 1100.0, 720.0);
+        assert_eq!(na_pagina((100.0, 140.0), area), (100.0, 100.0));
+    }
+
+    #[test]
+    fn rolagem_para_baixo_vira_negativa() {
+        assert_eq!(rolagem(0.0, 15.0), (-0.0, -15.0));
+        assert_eq!(rolagem(-10.0, 0.0), (10.0, -0.0));
+    }
 
     #[test]
     fn keysyms() {

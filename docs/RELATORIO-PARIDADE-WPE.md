@@ -11,6 +11,25 @@ O resumo:
 - **Defeito encontrado:** os cliques e a rolagem estão deslocados pela escala da tela, como
   explico na seção 3.
 
+## Andamento das fases
+
+| Fase | Estado | Commit |
+|---|---|---|
+| 0: destravar | **Feita** (falta a conferência com a mão) | ver 0.1 |
+
+### 0.1 Fase 0
+- `src/wpe/entrada.rs`: sem a escala (coordenadas e rolagem em pontos, como a plataforma
+  Wayland do WPE); a conversão ficou em `na_pagina` e `rolagem`, com testes.
+- `src/wpe/main.rs`: o erro de carregamento vai numa faixa entre a barra e a página (a
+  página desce 26 pt), fora da subsuperfície. `src/wpe/aba.rs`: a página de erro do
+  próprio WebKit (que carrega com o endereço que falhou) não apaga mais o aviso.
+  Conferido rodando: `https://nao-existe.invalid` → área 1100×694 pt pela GPU.
+- `-DBWRAP_EXECUTABLE=/usr/bin/bwrap`: registrado aqui e no `docs/PORTE-WPE.md`; entra
+  no `ci/motor-slackware.sh` na Fase 6. Recompilar o pacote do sistema fica com quem
+  mantém a máquina (hoje há o link `/usr/local/bin/bwrap`).
+- Submódulo: alinhado nesta branch (`darkstarfire/glove-ui`, `jangada/wpe-dmabuf`).
+- **Teste manual pendente** (sessão Wayland): o critério da seção 5, Fase 0.
+
 ## 1. Estado do Git
 
 | Repositório / branch | Situação |
@@ -81,7 +100,7 @@ documentação, `962b849` submódulo do fork. Todos com o autor `darkstarfire`. 
 - Teclado: teclas especiais como keysyms, atalhos com Ctrl/Alt/Super e texto digitado.
 - **Nada disso foi conferido com a mão na janela.**
 
-## 3. Defeito encontrado na auditoria
+## 3. Defeito encontrado na auditoria (corrigido na Fase 0)
 
 Arquivo `src/wpe/entrada.rs:50`, `:60` e `:92`. A entrada multiplica as coordenadas e a
 rolagem pela `escala`. Isso estava certo quando a superfície ficava em pixels. Desde o
@@ -160,7 +179,7 @@ depende de teste manual).
 
 | Item | Estado | Observação |
 |---|---|---|
-| O que o glove-ui desenha sobre a área da página | **Parcial** | Fica embaixo da subsuperfície: o texto de erro de `wpe/main.rs:153` não aparece com a GPU. Listas e menus (superfícies próprias) ficam por cima |
+| O que o glove-ui desenha sobre a área da página | **Parcial** | Fica embaixo da subsuperfície. O erro de carregamento já vai numa faixa fora dela (Fase 0); listas e menus (superfícies próprias) ficam por cima |
 | Redimensionar | **Parcial** | O quadro antigo aparece esticado até chegar o novo; não testado com a mão |
 | Cursores | **Parcial** | Só "pointer"/"text" → `Hand`/`Text`; o resto vira seta (o glove-ui não tem mais formas) |
 | Entrada | **Parcial** | O defeito de escala da seção 3. Tecla apertada e solta no mesmo quadro, sem keycode; sem toque, sem IME (`GloveIme` vazio); acentos dependem do texto composto pelo glove-ui |

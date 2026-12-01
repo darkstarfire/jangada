@@ -464,11 +464,14 @@ sem ele o processo da página aborta em "Failed to start dbus proxy").
 - A CPU rolando uma página real (YouTube, notícias): a medida acima é uma animação simples.
 - O `failed` do compositor (buffer recusado) não aconteceu aqui: o caminho está escrito
   mas não exercitado.
-- O que o glove-ui desenha por cima da área da página (o texto de erro de carregamento,
-  qualquer coisa desenhada no `Canvas` ali) fica **embaixo** da subsuperfície. As
-  listas e menus do glove-ui são superfícies próprias e ficam por cima.
-- A entrada com a mão na janela: o sinal da rolagem (`SINAL_ROLAGEM`), cliques, texto
-  digitado, atalhos, o cursor da página; e se o `GloveIme` sem `view` basta.
+- O que o glove-ui desenha por cima da área da página (qualquer coisa desenhada no
+  `Canvas` ali) fica **embaixo** da subsuperfície. O erro de carregamento vai numa
+  faixa entre a barra e a página; as listas e menus do glove-ui são superfícies
+  próprias e ficam por cima.
+- A entrada com a mão na janela: cliques, rolagem, texto digitado, atalhos, o cursor da
+  página; e se o `GloveIme` sem `view` basta. (As coordenadas e a rolagem vão em pontos,
+  sem a escala, como na plataforma Wayland do WPE: corrigido depois de a view passar a
+  ficar em pontos.)
 - Drivers sem modificadores ou com só `INVALID`, várias placas (o compositor numa, o
   motor noutra) e o `zwp_linux_dmabuf_v1` v3 (sem feedback: fica na CPU).
 - O estado ativo da janela é fixo (`ACTIVE`): falta seguir o foco real da janela.
