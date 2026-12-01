@@ -1,17 +1,26 @@
 # Jangada → WPE WebKit: progresso e lacunas para a paridade
 
 Relatório da branch `jangada-WPEWebKit` (antes `port/wpe-webkit-glove-ui-fork`), atualizado em 1º de dezembro de 2026
-depois das fases 0 a 6 (HEAD `e1bf470`). Complementa o `docs/PORTE-WPE.md`. A auditoria
-original (antes das fases) está no histórico do Git, no commit `0dc52f1`.
+depois das fases 0 a 6 e dos testes com a tela (7.1 a 7.6). Complementa o
+`docs/PORTE-WPE.md`. A auditoria original (antes das fases) está no histórico do Git, no
+commit `0dc52f1`.
 
 O resumo:
 - **Pronto:** o navegador inteiro compila e abre no WPE (`--no-default-features
   --features motor-wpe`): abas, janela privada, extensões, escudos, downloads, senhas,
   diálogos, permissões, menu de contexto, tela cheia, imprimir/PDF. A página aparece pela
   GPU (DMA-BUF) e a GLib gira dentro do laço do glove-ui.
-- **Falta:** conferir com a mão numa sessão Wayland de tela acesa (fases 0 a 3), medir
-  rolagem/vídeo 1080p/WebRTC, e os bloqueios externos (IME e sincronização explícita no
-  Glove, o inspetor com o sandbox).
+- **Conferido no Glove de verdade:** a página pela GPU (debug e release), o clique
+  esquerdo virando `click`, o menu de contexto e as ações dele, a barra de menus sem
+  `GLOVE_MENU_SOCKET` e a rolagem rápida nos comentários do YouTube (medida: o WPE gasta
+  menos CPU e memória que o WebKitGTK). Conferidos sem tela (compositor headless, mouse
+  virtual): os cliques no player do YouTube, a janelinha das extensões, copiar num iframe
+  de outro site, o PDF de página longa e o recuo do buffer recusado.
+- **Falta:** conferir com a mão o resto da entrada (teclas e acentos, colar, `<select>`,
+  enviar arquivo, tela cheia, Ctrl+clique, arrastar, redimensionar), medir vídeo 1080p e
+  WebRTC com a tela, e os bloqueios externos (IME e sincronização explícita no Glove, o
+  inspetor com o sandbox). A lista inteira está em "O que falta para trocar o motor
+  padrão".
 - **O motor padrão continua o WebKitGTK.** O WPE é opção de build
   (`JANGADA_MOTOR_TIPO=wpe`).
 
@@ -23,12 +32,12 @@ passou a rodar no WPE.
 
 | Fase | Estado | Commit |
 |---|---|---|
-| 0: destravar | **Feita** (falta a conferência com a mão) | `4ce948f` (ver 0.1) |
+| 0: destravar | **Feita**; a página pela GPU conferida no Glove (7.3, 7.5) | `4ce948f` (ver 0.1) |
 | 1: o motor WPE com a superfície do `motor.rs` | **Feita** (o navegador inteiro compila e abre no WPE) | `5e7106d` (ver 1.1) |
-| 2: a janela do navegador inteira no WPE | **Feita** (falta a conferência com a mão) | `9340c67` (ver 2.1) |
+| 2: a janela do navegador inteira no WPE | **Feita**; menus, menu de contexto e janelinha conferidos (7.2, 7.3, 7.5); o resto falta com a mão | `9340c67` (ver 2.1) |
 | 3: entrada e laço de eventos | **Feita**, menos IME e toque (o Glove não oferece) | `6dddf73` (ver 3.1) |
 | 4: lacunas do WPE | **Feita**: imprimir/PDF e copiar imagem; inspetor parcial (o sandbox) | `7c07586` (ver 4.1) |
-| 5: desempenho | **Parcial**: release medido na carga, na animação e no YouTube (sem tela); o erro GBM e a CPU no YouTube resolvidos (5.2); rolagem e WebRTC com a mão pedem a tela acesa | `8ff154d`, `e1bf470` (ver 5.1 e 5.2) |
+| 5: desempenho | **Parcial**: release medido na carga, na animação e no YouTube (sem tela); o erro GBM e a CPU no YouTube resolvidos (5.2); a rolagem no YouTube medida (7.6); vídeo 1080p e WebRTC com a tela ainda não | `8ff154d`, `e1bf470` (ver 5.1 e 5.2) |
 | 6: build e pacotes | **Feita** como opção (`JANGADA_MOTOR_TIPO=wpe`); o padrão continua o WebKitGTK | `9e8178e` (ver 6.1) |
 
 ### 0.1 Fase 0
@@ -392,12 +401,14 @@ terminal quando o processo da página deixa de responder e quando volta
 (`is-web-process-responsive`), com o endereço.
 
 ### O que falta para trocar o motor padrão
-1. Na sessão Wayland com a tela acesa: a lista das fases 0 a 3 (página pela GPU, cliques,
-   rolagem, teclas e acentos, colar, `<select>`, enviar arquivo, janelinha, tela cheia), o
-   que a 7.1 corrigiu sem tela (Ctrl+clique e Shift+clique, arrastar para selecionar e
-   soltar fora da página, botão direito, inércia do touchpad, teclas que não ficam presas,
-   soltar e colar arquivo com a página parada, redimensionar sem piscar) e
-   `ci/medir-wpe.sh` em páginas reais (rolagem, vídeo 1080p, WebRTC).
+1. Na sessão Wayland com a tela acesa, o que ainda não foi conferido com a mão: teclas e
+   acentos, colar, `<select>`, enviar arquivo, tela cheia, e o que a 7.1 corrigiu sem tela
+   (Ctrl+clique e Shift+clique, arrastar para selecionar e soltar fora da página, inércia
+   do touchpad, teclas que não ficam presas, soltar e colar arquivo com a página parada,
+   redimensionar sem piscar); `ci/medir-wpe.sh` com vídeo 1080p e WebRTC. Já conferidos:
+   a página pela GPU, o clique esquerdo, o botão direito e o menu de contexto, a barra de
+   menus e a rolagem rápida (7.3, 7.5, 7.6); a janelinha e os cliques no player, sem tela
+   (7.2).
 2. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
 3. Um `WPEScreenSyncObserver` no ritmo do compositor; a sincronização explícita quando o
@@ -414,7 +425,7 @@ terminal quando o processo da página deixa de responder e quando volta
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 16 commits do porte sobre o `d16378f` (Jangada 2.2.1), mais o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 30 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `da7bcde`, o que o submódulo aponta: 5 commits sobre o 0.2.84. `6608a3a` (`Ui::wayland()`, `App::events_dispatched`), `356976c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `5f36a20` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `625098c` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `da7bcde` (`glove_menu_socket()`) |
 
@@ -441,7 +452,14 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `0c2117c` | O relatório com o estado depois das fases 0 a 6 |
 | `4222154` | Merge do `master` (2.2.2, 2.2.3, `JANGADA_USER_AGENT`); o `escudos.rs` sem `webkit6` |
 | `3279cc9`, `a4c2f71`, `e16ab9f` | O relatório: o merge e o `bwrap` do WPE do sistema |
-| (o seguinte) | As correções da auditoria antes da tela (7.1) e o submódulo em `625098c` |
+| `969ed76` | As correções da auditoria antes da tela (7.1) e o submódulo em `625098c` |
+| `b5323bd` | O clique vira `click`, o menu das extensões abre a janelinha e a medida conta os quadros (7.2) |
+| `27c04db`, `05afb92` | Os quadros SHM na medida e o menu de contexto conferido no Glove (7.3) |
+| `ec78c20` | Copiar em iframe de outro site, PDF de página longa e o recuo do buffer recusado (7.4) |
+| `dbb4cc3` | A tela cinza do release e a barra de menus fora do Glove; o submódulo em `da7bcde` (7.5) |
+| `b44b2df` | A rolagem nos comentários do YouTube medida e o aviso de página sem resposta (7.6) |
+| `dcfca95` | A branch passa a se chamar `jangada-WPEWebKit` |
+| (o seguinte) | Este relatório atualizado com os testes com a tela |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -609,7 +627,7 @@ Legenda:
 |---|---|---|
 | CPU com animação simples | **Pronto** | Release (Intel): 61 quadros/s, Jangada 3%, `WPEWebProcess` 7%. Depuração (NVIDIA, 7.2): 60,8 quadros/s, 14% |
 | CPU com a página parada | **Pronto** | 0 tiques em 8 s (a GLib no laço do glove-ui) |
-| CPU em página real | **Parcial** | YouTube sem tela: Jangada 1%. Rolagem, 1080p e WebRTC com a tela acesa ainda não medidos |
+| CPU em página real | **Parcial** | YouTube sem tela: Jangada 1%. Rolagem rápida nos comentários (7.6): o processo da página com 122–125% de CPU e ~1 GB em release, contra 141–150% e 1,5–1,7 GB no WebKitGTK. 1080p e WebRTC com a tela acesa ainda não medidos |
 | Build release medido | **Pronto** | 9 min 39 s, 21 MB, sem avisos |
 | `WPEScreen` / `WPEScreenSyncObserver` | **Em aberto** | Sem ele o WebKit usa o temporizador de 60 Hz (a tela daqui é 59,999 Hz) |
 | Sincronização explícita | **Em aberto** | O Glove não tem `wp_linux_drm_syncobj_v1`; segue a implícita do DMA-BUF |
