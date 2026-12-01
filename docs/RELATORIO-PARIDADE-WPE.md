@@ -224,14 +224,12 @@ Sintomas (release, `JANGADA_WPE_DEBUG=1`, `ci/medir-wpe.sh https://www.youtube.c
 6. Os workflows do GitHub com o motor WPE (hoje só o WebKitGTK), a compilação do
    `ci/motor-slackware.sh` com `JANGADA_MOTOR_TIPO=wpe` rodada uma vez, e conferir se o
    `wpewebkit` das distribuições traz a WPE Platform.
-7. Trazer para a branch os 3 commits do `master` posteriores ao `d16378f` (2.2.2, 2.2.3,
-   `JANGADA_USER_AGENT`).
 
 ## 1. Estado do Git
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `port/wpe-webkit-glove-ui-fork` (**ativa**, no GitHub em `e1bf470`) | 16 commits do porte sobre o `d16378f` (Jangada 2.2.1). O `master` andou 3 commits depois disso (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`), ainda não trazidos para a branch |
+| Jangada `port/wpe-webkit-glove-ui-fork` (**ativa**, no GitHub) | 16 commits do porte sobre o `d16378f` (Jangada 2.2.1), mais o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (no GitHub) | Parou em `8b0b7f1` (os 6 commits iniciais e o relatório da auditoria). O submódulo aponta para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe: um clone novo com submódulos falha. Fica como histórico |
 | glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `5f36a20`, o que o submódulo aponta: 3 commits sobre o 0.2.84. `6608a3a` (`Ui::wayland()`, `App::events_dispatched`), `356976c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `5f36a20` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`) |
 
@@ -261,8 +259,8 @@ A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 ## 2. O que já está feito
 
 **Build e testes** (conferidos de novo em 1º de dezembro de 2026)
-- Padrão (WebKitGTK, `cargo test`): sem avisos, 33 testes passando.
-- WPE (`cargo test --no-default-features --features motor-wpe`): sem avisos, 45 testes
+- Padrão (WebKitGTK, `cargo test`): sem avisos, 34 testes passando.
+- WPE (`cargo test --no-default-features --features motor-wpe`): sem avisos, 46 testes
   passando.
 - glove-ui (`cargo test -p glove-ui` no `ui/`): 13 testes passando. O `cargo test` do
   workspace `ui/` inteiro tem uma falha que não é do porte: o `glove-i18n` acha 3 textos

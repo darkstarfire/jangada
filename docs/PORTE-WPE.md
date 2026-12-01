@@ -496,13 +496,13 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
 
 ---
 
-## 4. Estado (branch `port/wpe-webkit-glove-ui-fork`, `e1bf470`)
+## 4. Estado (branch `port/wpe-webkit-glove-ui-fork`, com o `master` até `2ed8df3`)
 
 ### O que compila e roda (conferido nesta máquina, WPE 2.54.3 instalado)
-- `cargo test` (padrão, WebKitGTK): limpo, 33 testes passando. glove-ui
+- `cargo test` (padrão, WebKitGTK): limpo, 34 testes passando. glove-ui
   (`cargo test -p glove-ui`, com e sem a feature `gtk`): limpo, 13 testes passando.
 - `cargo build --no-default-features --features motor-wpe`: o **navegador inteiro**
-  (`jangada`) no WPE, sem erros nem avisos; `cargo test` do mesmo: 45 testes passando.
+  (`jangada`) no WPE, sem erros nem avisos; `cargo test` do mesmo: 46 testes passando.
 - `jangada --private https://example.com` (WPE) abre pelo caminho da GPU: a página na
   área de 1100×688 pontos embaixo das barras da Jangada, quadros `XR24` +
   `INTEL_Y_TILED_CCS` de 1375×860 px.
