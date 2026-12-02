@@ -1140,7 +1140,7 @@ O próximo PR para o Fabio passa a ser o `5e0c2b5`, sobre o `main` atual dele (`
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 50 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 51 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.104, 7.17) |
 | glove-ui `jangada/redimensionar` (no fork, **o submódulo**) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), à espera do PR. Antes era o `f58cfbf`, sobre o `ec037d4` |
@@ -1195,7 +1195,7 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `7daf4e6` | O redimensionamento da janela no WPE: o submódulo na faixa de redimensionar do glove-ui (`f58cfbf`), os testes na sessão do Glove (7.14) |
 | `3a74de1` | O redimensionamento sem o efeito elástico: o quadro no tamanho dele e o fundo no que ele não cobre (7.15) |
 | `33786a1` | A alça de redimensionar do canto no WPE; o vídeo preto e o arrasto pouco suave medidos (7.16) |
-| (o seguinte) | O glove-ui no 0.2.104 do Fabio, com a faixa de redimensionar rebaseada (`5e0c2b5`, 7.17) |
+| `a06251d` e o seguinte | O glove-ui no 0.2.104 do Fabio, com a faixa de redimensionar rebaseada (`5e0c2b5`, 7.17), e o `Cargo.lock` dele |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
