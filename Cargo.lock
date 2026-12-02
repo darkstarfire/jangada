@@ -993,6 +993,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dlib"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
 name = "dontfrag"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1556,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "glove-config"
-version = "0.2.84"
+version = "0.2.101"
 dependencies = [
  "glove-i18n",
  "libc",
@@ -1567,16 +1576,17 @@ dependencies = [
 
 [[package]]
 name = "glove-i18n"
-version = "0.2.84"
+version = "0.2.101"
 
 [[package]]
 name = "glove-paint"
-version = "0.2.84"
+version = "0.2.101"
 dependencies = [
  "ab_glyph",
  "glove-i18n",
  "image-webp",
  "libc",
+ "libloading",
  "resvg",
  "tiny-skia 0.12.0",
  "zune-jpeg",
@@ -1584,7 +1594,7 @@ dependencies = [
 
 [[package]]
 name = "glove-ui"
-version = "0.2.84"
+version = "0.2.101"
 dependencies = [
  "glib-unix",
  "glove-config",
@@ -1592,8 +1602,10 @@ dependencies = [
  "gtk4",
  "image-webp",
  "libc",
+ "libloading",
  "miniz_oxide 0.8.9",
  "smithay-client-toolkit",
+ "wayland-backend",
  "wayland-protocols",
  "zune-jpeg",
 ]
@@ -3795,6 +3807,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "scoped-tls"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4869,6 +4887,7 @@ dependencies = [
  "cc",
  "downcast-rs",
  "rustix 1.1.6",
+ "scoped-tls",
  "smallvec",
  "wayland-sys",
 ]
@@ -4975,6 +4994,9 @@ version = "0.31.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8eab23fefc9e41f8e841df4a9c707e8a8c4ed26e944ef69297184de2785e3be"
 dependencies = [
+ "dlib",
+ "log",
+ "once_cell",
  "pkg-config",
 ]
 

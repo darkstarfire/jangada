@@ -23,7 +23,7 @@ prontos (`WPEBuffer`). Com isso a página entra na janela Wayland do glove-ui se
 | Crate | Versão | Para quê |
 |---|---|---|
 | `webkit6` | 0.6 (feature `v2_42`) | WebKitGTK 6.0: `WebView`, `NetworkSession`, `Settings`, `UserContentManager`… |
-| `glove-ui` (feature `gtk`) | 0.2.84 (submódulo `ui/`) | a janela GTK 4 com o desenho do Glove e o `NativeHost` |
+| `glove-ui` (feature `gtk`) | 0.2.101 (submódulo `ui/`) | a janela GTK 4 com o desenho do Glove e o `NativeHost` |
 | `gtk4` 0.11 / `glib` 0.22.11 / `gio` 0.22.11 | (do glove-ui e do webkit6) | ciclo de eventos, `gdk::Texture`, controladores, impressão |
 | `soup` (via `webkit6::soup`) | 3.x | `Cookie` e `SameSitePolicy` na importação de cookies |
 
@@ -131,7 +131,13 @@ Contagem das referências diretas (`grep`):
 - `extensoes.rs`, `chaveiro.rs` (zbus/Secret Service), `importar.rs`, `torrent.rs`
   (librqbit num processo à parte), `inicio.rs`: **independentes do motor**.
 
-### 1.4 O glove-ui (submódulo `ui/`, v0.2.84)
+### 1.4 O glove-ui (submódulo `ui/`, v0.2.101)
+
+Desde o 0.2.90 o glove-ui põe os blocos das camadas de rolagem em subsuperfícies dele
+(`GLOVE_NO_GPU_LAYERS=1` desliga) e, desde o 0.2.93, pinta a janela pela placa com
+OpenGL ES (`GLOVE_NO_GPU_WINDOW=1` volta à CPU). O buraco que a Jangada abre para a
+página (`clear_rect`) continua transparente nos dois modos (RELATORIO-PARIDADE-WPE.md,
+7.13).
 
 Dois backends, escolhidos pela feature `gtk` do crate `glove-ui`:
 

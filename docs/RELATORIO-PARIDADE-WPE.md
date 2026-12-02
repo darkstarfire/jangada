@@ -1,7 +1,8 @@
 # Jangada → WPE WebKit: progresso e lacunas para a paridade
 
 Relatório da branch `jangada-WPEWebKit` (antes `port/wpe-webkit-glove-ui-fork`), atualizado em 2 de dezembro de 2026
-depois das fases 0 a 6, dos testes com a tela (7.1 a 7.6) e da auditoria do código (7.12). Complementa o
+depois das fases 0 a 6, dos testes com a tela (7.1 a 7.6), da auditoria do código (7.12) e
+da sincronização do glove-ui com o upstream (7.13). Complementa o
 `docs/PORTE-WPE.md`. A auditoria original (antes das fases) está no histórico do Git, no
 commit `0dc52f1`. Para compilar e rodar o porte (o WPE WebKit, as dependências, os
 comandos, as variáveis de ambiente e as armadilhas): `docs/COMPILAR-WPE.md`.
@@ -30,6 +31,9 @@ O resumo:
   - o ritmo depois da volta do relógio do compositor.
 
   O clippy do WPE caiu de 58 para 44 avisos, nenhum nos arquivos do porte.
+- **O glove-ui no 0.2.101** (7.13): os 6 commits do porte foram rebaseados sobre os 17
+  novos do `fabioaacarneiro/glove-ui`. Com a janela pintada pela placa, a página continua
+  aparecendo pelo buraco (conferido sem tela).
 - **Falta:** conferir com a mão o resto da entrada (teclas e acentos, colar, `<select>`,
   enviar arquivo, tela cheia, Ctrl+clique, arrastar, redimensionar), medir vídeo 1080p e
   WebRTC com a tela, conferir o ritmo novo no Glove com a tela acesa, e os bloqueios externos (IME e sincronização explícita no Glove, o
@@ -769,6 +773,62 @@ glove-ui sobre o 0.2.84.
 
 **Testes:** 68 no WPE (eram 64), 35 no GTK, 15 no glove-ui. Sem avisos nos quatro builds.
 
+### 7.13 O glove-ui sincronizado com o `fabioaacarneiro/glove-ui` (0.2.101)
+O fork (`jangada/wpe-dmabuf`) estava 17 versões atrás do upstream: os 6 commits do porte
+sobre o 0.2.84. Eles foram rebaseados sobre o `upstream/main` (`94d5a6f`, 0.2.101), e o
+`main` do fork avançou até ele.
+
+**O que veio do upstream** (0.2.85 a 0.2.101, autor Fabio Carneiro):
+
+| Versão | Commit | O quê |
+|---|---|---|
+| 0.2.85 | `efd347c` | Cópia do papel de parede de cada monitor para a tela de login |
+| 0.2.86 | `0355139` | Abrir e Salvar numa janela própria |
+| 0.2.87 | `48a2f88` | A janela de Abrir/Salvar com barra de título |
+| 0.2.88 | `29e88bd` | Camada de rolagem retida em blocos |
+| 0.2.89 | `5261bc8` | Altura dos blocos escolhida por quem usa |
+| 0.2.90 | `3c49a00` | A placa rola os blocos: subsuperfícies embaixo da janela (`GLOVE_NO_GPU_LAYERS=1` desliga) |
+| 0.2.91 | `b1c326e` | Sombras dos menus prontas |
+| 0.2.92 | `74e098b` | Os blocos de rolagem pintados pela placa |
+| 0.2.93 | `49a4486` | A janela dos apps pintada pela placa (`GLOVE_NO_GPU_WINDOW=1` volta à CPU) |
+| 0.2.94 | `0e1fbb1` | O desenhista OpenGL ES no glove-paint |
+| 0.2.95 | `117933e` | Opção para desenhar sem a placa |
+| 0.2.96 | `25601cd` | O programa da placa guardado compilado (~9 MB a menos por app) |
+| 0.2.97 | `800723d` | Barras sem a linha vazia nas escalas fracionárias |
+| 0.2.98 | `5333016` | O Navegador do Dock volta a ser o globo |
+| 0.2.99 | `3653a36` | A janela Abrir mostra o caminho do arquivo |
+| 0.2.100 | `39a424c` | Um pedido de acordar mais cedo não é mais engolido por um mais tarde |
+| 0.2.101 | `94d5a6f` | A pinça de dois dedos no touchpad (`Ui::pinch_in`) |
+
+**Conflitos:** dois, ambos resolvidos juntando os dois lados.
+- **`platform.rs`:** o `Shells` ganhou do upstream as subsuperfícies e o ponteiro do
+  `wl_display` (para o EGL), e do porte a conexão (`conn`, para o `Ui::wayland()`).
+  Ficaram os três.
+- **`ui.rs`:** o `Input::has_events` ganhou do upstream a pinça (`pinch`), e do porte o
+  direito solto e o fim da rolagem (`right_released`, `scroll_stop`). Ficaram todos.
+
+Os 6 commits do porte continuam com o autor `darkstarfire`, com novos hashes (ver
+"Estado do Git"). Os antigos ficam na tag `jangada-wpe-sobre-0.2.84` do fork, para os
+commits antigos da Jangada acharem o submódulo. O `Cargo.lock` da Jangada ganhou o `dlib` e o
+`scoped-tls` (o `wayland-sys` com o EGL, para o desenhista da placa).
+
+**Conferido:**
+- glove-ui: 16 testes; clippy com 35 avisos, os mesmos do `upstream/main` puro (os
+  commits do porte não acrescentam nenhum; os 4 a mais que antes vêm do upstream).
+- Jangada: os quatro builds sem avisos; 35 testes no GTK e 68 no WPE; clippy igual (51 e
+  44).
+- **A janela pela placa com a página pela GPU**, sem tela (labwc headless 1280×800, a
+  página vermelha no WPE debug): a página aparece pelo buraco, com a barra e a aba
+  desenhadas, nos três modos:
+  - o padrão novo (a janela pela placa);
+  - `GLOVE_NO_GPU_WINDOW=1` (a janela pela CPU);
+  - `JANGADA_WPE_SHM=1` (a página pela CPU).
+
+**Falta:** conferir no Glove de verdade, com a tela acesa, a janela pela placa junto com
+as subsuperfícies das páginas (a troca de abas e a janelinha). A Jangada não usa as
+camadas de rolagem do kit sobre a área da página, mas as subsuperfícies dos blocos e as
+das páginas ficam todas embaixo da janela.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa, o que ainda não foi conferido com a mão: teclas e
    acentos, colar, `<select>`, enviar arquivo, tela cheia, e o que a 7.1 corrigiu sem tela
@@ -782,8 +842,9 @@ glove-ui sobre o 0.2.84.
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
 3. O ritmo dos quadros (7.8) e a troca de abas (7.9) conferidos no Glove de verdade com a
    tela acesa, e o ritmo numa tela de mais de 60 Hz; a sincronização explícita quando o Glove tiver o protocolo.
-4. O PR do glove-ui (`jangada/wpe-dmabuf`) para o repositório de origem, ou o fork como
-   endereço oficial do submódulo.
+4. O PR do glove-ui (`jangada/wpe-dmabuf`, já sobre o 0.2.101) para o repositório de
+   origem, ou o fork como endereço oficial do submódulo; e a janela pintada pela placa (o
+   glove-ui 0.2.93+) conferida no Glove com a tela acesa (7.13).
 5. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
    leitura do buffer pela GPU (EGL) no lugar do `gbm_bo_map`.
 6. Os pacotes com o motor WPE (7.11):
@@ -797,9 +858,10 @@ glove-ui sobre o 0.2.84.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 38 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 39 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
-| glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `118f92f`, o que o submódulo aponta: 6 commits sobre o 0.2.84. `6608a3a` (`Ui::wayland()`, `App::events_dispatched`), `356976c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `5f36a20` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `625098c` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `da7bcde` (`glove_menu_socket()`), `118f92f` (`Ui::screen()`) |
+| glove-ui `main` (no fork) | `94d5a6f`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.101) |
+| glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `0caa427`, o que o submódulo aponta: 6 commits rebaseados sobre o 0.2.101 do upstream (7.13). `2b2a99b` (`Ui::wayland()`, `App::events_dispatched`), `26ecd8c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `43e9466` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `f47b5dd` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `1087acf` (`glove_menu_socket()`), `0caa427` (`Ui::screen()`). Os de antes do rebase (`6608a3a` a `118f92f`, sobre o 0.2.84), para que os commits antigos da Jangada achem o submódulo, ficam na tag `jangada-wpe-sobre-0.2.84` do fork |
 
 Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 
@@ -838,17 +900,19 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `711d6af` | O guia de compilação e execução do porte (`docs/COMPILAR-WPE.md`, 7.10) |
 | `9f5a25b`, `2f1dd49` | O empacotamento e o CI do motor WPE (`wpe.yml`) e a correção do clang (7.11) |
 | `4a76790` | Os resultados do CI do motor WPE nas distribuições (7.11) |
-| (o seguinte) | A auditoria do código do porte: o mouse entre a aba e a janelinha, o retido com prazo, o `wl_buffer` da aba fechada, a volta do relógio do compositor e o clippy (7.12) |
+| `8c96bd4` | A auditoria do código do porte: o mouse entre a aba e a janelinha, o retido com prazo, o `wl_buffer` da aba fechada, a volta do relógio do compositor e o clippy (7.12) |
+| (o seguinte) | O glove-ui sincronizado com o upstream (0.2.101) e o submódulo em `0caa427` (7.13) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
 ## 2. O que já está feito
 
-**Build e testes** (conferidos de novo em 2 de dezembro de 2026, na auditoria, 7.12)
+**Build e testes** (conferidos de novo em 2 de dezembro de 2026, com o glove-ui 0.2.101, 7.13)
 - Padrão (WebKitGTK, `cargo test`): sem avisos, 35 testes passando; clippy com 51 avisos.
 - WPE (`cargo test --no-default-features --features motor-wpe`): sem avisos, 68 testes
   passando; clippy com 44 avisos, nenhum em `src/wpe/` nem no `motor_wpe.rs`.
-- glove-ui (`cargo test -p glove-ui` no `ui/`): 15 testes passando; clippy com 31 avisos. O `cargo test` do
+- glove-ui (`cargo test -p glove-ui` no `ui/`): 16 testes passando; clippy com 35 avisos,
+  os mesmos do `upstream/main` puro (7.13). O `cargo test` do
   workspace `ui/` inteiro tem uma falha que não é do porte: o `glove-i18n` acha 3 textos
   sem tradução em inglês ("Desligado", "Ligado", "Não perturbe"), vindos do upstream
   desde a 0.2.34 (`a95c143`).
@@ -1017,7 +1081,7 @@ Legenda:
 | Workflows do GitHub | **Pronto** | `wpe.yml`: compilar, testar e o clippy no Arch; a WPE Platform nas distribuições; o pacote do Slackware à mão. Verde no GitHub (run 46747703141). Clippy do WPE: 44 avisos, nenhum nos arquivos do porte (7.12) |
 | WPE das distribuições | **Conferido** | Com a WPE Platform: Arch (2.54.3) e Debian sid (2.54.4). Sem: Debian trixie (2.48.3), Ubuntu 26.04 e Fedora 44 (sem pacote) |
 | `bwrap` do WPE do sistema | **Pronto** | Recompilado com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap` e instalado em 1º/12: a biblioteca grava `/usr/bin/bwrap` e não depende mais do `/usr/local/bin/bwrap` (que ainda existe e pode sair). O pacote Slackware da Jangada desliga o sandbox, então não precisa |
-| Submódulo no GitHub | **Parcial** | Aponta para o fork `darkstarfire/glove-ui`; falta o PR para `fabioaacarneiro/glove-ui` ou decidir pelo fork |
+| Submódulo no GitHub | **Parcial** | Aponta para o fork `darkstarfire/glove-ui`, sincronizado com o upstream no 0.2.101 (7.13); falta o PR para `fabioaacarneiro/glove-ui` ou decidir pelo fork |
 
 ## 5. O plano das fases
 
