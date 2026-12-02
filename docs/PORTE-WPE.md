@@ -492,7 +492,11 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
   `zwp_linux_explicit_synchronization_v1`, a `GloveDisplay` não pede sincronização
   explícita, e uma cerca que o motor mande é só fechada.
 - **Escala**: o buffer vem em pixels (escala do `WPEToplevel`) e o `wp_viewport` o mostra
-  na área em pontos; a posição da subsuperfície vale no próximo commit da janela.
+  em pontos, no tamanho em que foi desenhado (`recorte`): cortado no que passa da área,
+  nunca esticado. Enquanto a janela é redimensionada, o quadro de antes fica no tamanho
+  dele, e a janela pinta o fundo da página no que ele não cobre (`Gpu::coberto`,
+  `furo_e_sobras`) até o motor mandar o quadro novo. A posição da subsuperfície vale no
+  próximo commit da janela.
 - **Volta para a CPU** (o caminho SHM de antes, sem mudança):
   - sem `wl_subcompositor`, `wp_viewporter`, `zwp_linux_dmabuf_v1` v4+, feedback, placa
     em `/sys` ou nenhum formato de 8 bits: a `GloveDisplay` não declara placa nem
@@ -594,8 +598,6 @@ sistema foi recompilado assim e instalado, e grava `/usr/bin/bwrap` (o
   (`screencopy`), então daqui só se confere que o compositor aceita os buffers e manda
   `frame`/`release` no ritmo. Cores, a compressão `Y_TILED_CCS`, a nitidez na escala
   1.25 e o alinhamento com a barra precisam de olho.
-- Redimensionar a janela: durante o arraste o buffer antigo é esticado até o motor
-  mandar o do tamanho novo (o `wp_viewport` já tem o tamanho novo).
 - A CPU rolando uma página real (YouTube, notícias): a medida acima é uma animação simples.
 - O `failed` do compositor (buffer recusado) nunca aconteceu de verdade aqui. O recuo (o
   formato recusado sai, o motor passa ao próximo; na terceira, pela CPU) foi exercitado

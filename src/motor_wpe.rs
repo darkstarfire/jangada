@@ -506,6 +506,23 @@ pub struct Lugar {
     ativa: bool,
 }
 
+/// O furo da janela para o quadro da página, que cobre `coberto` (pontos, a partir do canto de
+/// cima à esquerda da `area`), e as faixas da área que ele não cobre (à direita e embaixo).
+fn furo_e_sobras(area: Rect, coberto: Option<(i32, i32)>) -> (Rect, Vec<Rect>) {
+    let Some((cw, ch)) = coberto else { return (area, Vec::new()) };
+    // (Menos de meio ponto é o arredondamento: o furo vai até a borda.)
+    let lado = |c: i32, a: f32| if a - c as f32 >= 0.5 { c as f32 } else { a };
+    let (w, h) = (lado(cw, area.w), lado(ch, area.h));
+    let mut sobras = Vec::new();
+    if w < area.w {
+        sobras.push(Rect { x: area.x + w, y: area.y, w: area.w - w, h: area.h });
+    }
+    if h < area.h {
+        sobras.push(Rect { x: area.x, y: area.y + h, w, h: area.h - h });
+    }
+    (Rect { x: area.x, y: area.y, w, h }, sobras)
+}
+
 /// A página vai para o tamanho `novo` da área (pontos)? `atual`: o tamanho da `WPEView`
 /// dela. A janela redimensionada (pela borda do glove-ui ou pelo compositor) muda a área: a
 /// escolhida segue na hora (o motor desenha no tamanho novo, e a subsuperfície dela vai junto
@@ -607,7 +624,7 @@ impl Lugar {
                     g.para_frente(id);
                     QUADRO_NOVO.set(true);
                 }
-                g.posicionar(id, lugar.0, lugar.1, w, h);
+                g.posicionar(id, lugar.0, lugar.1, w, h, escala as f64);
             }
         } else {
             if v.is_mapped() {
@@ -700,13 +717,12 @@ impl Lugar {
         // que ainda não mandou quadro nenhum (a aba aberta atrás, que aparece pela primeira
         // vez) deixaria o furo transparente: até o primeiro quadro, a janela pinta a cor de
         // fundo do motor (o primeiro quadro pede outro desenho da janela, que abre o furo).
-        let sem_quadro = view.is_some_and(|v| {
-            let id = self.paginas.iter().find(|(w, _)| w.upgrade().as_ref() == Some(v)).map(|(_, id)| *id);
-            match (&self.gpu, id) {
-                (Some(g), Some(id)) => g.area(id).is_some_and(|(_, com)| !com),
-                _ => true,
-            }
-        });
+        let id = view.and_then(|v| self.paginas.iter().find(|(w, _)| w.upgrade().as_ref() == Some(v)).map(|(_, id)| *id));
+        let coberto = match (&self.gpu, id) {
+            (Some(g), Some(id)) => g.coberto(id),
+            _ => None,
+        };
+        let sem_quadro = view.is_some() && coberto.is_none();
         match cpu {
             Some(q) => ui.c.blit_pixmap(q, area.x, area.y),
             None if !pela_cpu && sem_quadro => {
@@ -719,7 +735,21 @@ impl Lugar {
                 ui.c.fill_rect(area.x, area.y, area.w, area.h, &solid(cor));
                 ui.c.dark_remap = antes;
             }
-            None if !pela_cpu => ui.c.clear_rect(area.x, area.y, area.w, area.h),
+            None if !pela_cpu => {
+                // O furo só onde o quadro da página está; no que ele não cobre (a janela
+                // cresceu e o motor ainda não mandou o quadro do tamanho novo), o fundo dela,
+                // em vez de um buraco para a área de trabalho.
+                let (furo, sobras) = furo_e_sobras(area, coberto);
+                ui.c.clear_rect(furo.x, furo.y, furo.w, furo.h);
+                if !sobras.is_empty() {
+                    let cor = view.map(fundo_de).unwrap_or(rgba(255, 255, 255, 255));
+                    let antes = std::mem::replace(&mut ui.c.dark_remap, false);
+                    for r in sobras {
+                        ui.c.fill_rect(r.x, r.y, r.w, r.h, &solid(cor));
+                    }
+                    ui.c.dark_remap = antes;
+                }
+            }
             None => ui.c.fill_rect(area.x, area.y, area.w, area.h, &solid(rgba(255, 255, 255, 255))),
         }
     }
@@ -993,7 +1023,7 @@ pub fn girar_glib() {
 
 #[cfg(test)]
 mod testes {
-    use super::{fecha_a_janelinha, guardar_atras, redimensionar_pagina, Guardados};
+    use super::{fecha_a_janelinha, furo_e_sobras, guardar_atras, redimensionar_pagina, Guardados, Rect};
 
     #[test]
     fn a_aba_de_tras_guarda_o_quadro() {
@@ -1017,6 +1047,23 @@ mod testes {
         // O mesmo tamanho, ou uma área vazia (a janela minimizada, um quadro de medida): nada.
         assert!(!redimensionar_pagina((912, 560), (912, 560), true));
         assert!(!redimensionar_pagina((912, 560), (0, 560), true));
+    }
+
+    #[test]
+    fn o_quadro_velho_nao_estica_no_redimensionar() {
+        let area = Rect { x: 0.0, y: 40.0, w: 1000.0, h: 600.0 };
+        // O quadro do tamanho da área: o furo é a área toda.
+        assert_eq!(furo_e_sobras(area, Some((1000, 600))), (area, vec![]));
+        // Sem quadro: a área toda (a janela pinta o fundo no lugar do furo).
+        assert_eq!(furo_e_sobras(area, None), (area, vec![]));
+        // A janela cresceu e o quadro ainda é o de antes (800x500): o furo só nele, o resto
+        // com o fundo da página, à direita e embaixo, sem sobrepor.
+        let (furo, sobras) = furo_e_sobras(area, Some((800, 500)));
+        assert_eq!(furo, Rect { x: 0.0, y: 40.0, w: 800.0, h: 500.0 });
+        assert_eq!(sobras, vec![Rect { x: 800.0, y: 40.0, w: 200.0, h: 600.0 }, Rect { x: 0.0, y: 540.0, w: 800.0, h: 100.0 }]);
+        // Meio ponto a menos é arredondamento da escala, não uma sobra.
+        let fracao = Rect { w: 1000.4, ..area };
+        assert_eq!(furo_e_sobras(fracao, Some((1000, 600))), (fracao, vec![]));
     }
 
     #[test]

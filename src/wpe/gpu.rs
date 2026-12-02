@@ -160,8 +160,10 @@ struct Pagina {
     esperando: Option<(u64, Buffer, Vec<[i32; 4]>)>,
     /// Posição e tamanho da área (pontos).
     area: (i32, i32, i32, i32),
-    /// O tamanho do último buffer mostrado (pixels), para o log.
+    /// O tamanho do último buffer mostrado (pixels): `(0, 0)` sem quadro na subsuperfície.
     px: (i32, i32),
+    /// A escala da janela (pixels do buffer por ponto), para pôr o quadro no tamanho dele.
+    escala: f64,
     /// O primeiro quadro da página, retido fora da tela ([`RETER_O_PRIMEIRO`]): o
     /// `wl_buffer`, o buffer do motor, o dano e quando chegou.
     retido: Option<(WlBuffer, Buffer, Vec<[i32; 4]>, Instant)>,
@@ -211,6 +213,24 @@ fn proximo_vencimento(desdes: impl Iterator<Item = Instant>, agora: Instant) -> 
 /// compositor, com a memória da GPU dele, até a Jangada fechar).
 fn guardar_o_criado(pagina: bool, registro: bool) -> bool {
     pagina && registro
+}
+
+/// O pedaço do buffer (`px`, pixels) que aparece na área (`area`, pontos) e o tamanho dele
+/// na janela (pontos): o quadro vai no tamanho em que foi desenhado, cortado no que passa da
+/// área, nunca esticado. Enquanto a janela é redimensionada, o motor ainda manda quadros do
+/// tamanho de antes por um instante; esticados até a área nova (o `wp_viewport` com o
+/// destino da área), a página toda se deformava e voltava a cada passo do arrasto (o efeito
+/// "elástico"). Uma diferença de até um pixel (o arredondamento da escala fracionária) não
+/// corta nada.
+fn recorte(px: (i32, i32), area: (i32, i32), escala: f64) -> ((f64, f64), (i32, i32)) {
+    let k = if escala > 0.0 { escala } else { 1.0 };
+    let lado = |px: i32, pt: i32| {
+        let cabe = pt as f64 * k;
+        let fonte = if px as f64 <= cabe + 1.0 { px as f64 } else { cabe };
+        (fonte, ((fonte / k).round() as i32).clamp(1, pt.max(1)))
+    };
+    let ((fw, dw), (fh, dh)) = (lado(px.0, area.0), lado(px.1, area.1));
+    ((fw, fh), (dw, dh))
 }
 
 /// O que fazer com o motor depois de soltar o estado (chamar o motor dentro do despacho
@@ -460,35 +480,39 @@ impl Gpu {
         superficie.commit();
         let id = e.proxima;
         e.proxima += 1;
-        e.paginas.insert(id, Pagina { id, superficie, sub, pai: pai.clone(), viewport, view: view.downgrade(), buffers: HashMap::new(), na_tela: None, quadros: 0, esperando: None, area: (0, 0, 0, 0), px: (0, 0), retido: None });
+        e.paginas.insert(id, Pagina { id, superficie, sub, pai: pai.clone(), viewport, view: view.downgrade(), buffers: HashMap::new(), na_tela: None, quadros: 0, esperando: None, area: (0, 0, 0, 0), px: (0, 0), escala: 1.0, retido: None });
         drop(e);
         let _ = self.conn.flush();
         id
     }
 
-    /// A área da página na janela (pontos). A posição vale no próximo `commit` da janela; o
-    /// tamanho, já.
-    pub fn posicionar(&self, id: u32, x: i32, y: i32, w: i32, h: i32) {
+    /// A área da página na janela (pontos) e a escala da janela. A posição vale no próximo
+    /// `commit` da janela; o tamanho, já.
+    pub fn posicionar(&self, id: u32, x: i32, y: i32, w: i32, h: i32, escala: f64) {
         let mut e = self.estado.borrow_mut();
-        let qh = e.qh.clone();
-        let compositor = e.compositor.clone();
+        let (qh, compositor) = (e.qh.clone(), e.compositor.clone());
         let Some(p) = e.paginas.get_mut(&id) else { return };
-        if p.area == (x, y, w, h) || w <= 0 || h <= 0 {
+        if (p.area == (x, y, w, h) && p.escala == escala) || w <= 0 || h <= 0 {
             return;
         }
         if (p.area.0, p.area.1) != (x, y) {
             p.sub.set_position(x, y);
         }
-        p.viewport.set_destination(w, h);
-        // A página é opaca: o compositor não precisa desenhar o que fica embaixo.
-        let opaca = compositor.create_region(&qh, ());
-        opaca.add(0, 0, w, h);
-        p.superficie.set_opaque_region(Some(&opaca));
-        opaca.destroy();
-        p.superficie.commit();
         p.area = (x, y, w, h);
+        p.escala = escala;
+        ajustar(p, &compositor, &qh);
+        p.superficie.commit();
         drop(e);
         let _ = self.conn.flush();
+    }
+
+    /// Quanto da área (pontos, a partir do canto de cima à esquerda) o quadro na
+    /// subsuperfície cobre; `None` sem quadro. O resto, a janela pinta com o fundo da página
+    /// (no meio de um redimensionamento, até o motor mandar o quadro do tamanho novo).
+    pub fn coberto(&self, id: u32) -> Option<(i32, i32)> {
+        let e = self.estado.borrow();
+        let p = e.paginas.get(&id)?;
+        (p.px != (0, 0)).then(|| recorte(p.px, (p.area.2, p.area.3), p.escala).1)
     }
 
     /// A página acabou (a aba fechou): a subsuperfície e os buffers dela saem.
@@ -579,11 +603,11 @@ impl Gpu {
     /// Jangada).
     fn vencer_retidos(&self) {
         let Ok(mut e) = self.estado.try_borrow_mut() else { return };
-        let qh = e.qh.clone();
+        let (qh, compositor) = (e.qh.clone(), e.compositor.clone());
         let agora = Instant::now();
         for p in e.paginas.values_mut() {
             if p.retido.as_ref().is_some_and(|r| retido_venceu(r.3, agora)) {
-                mostrar_o_retido(p, &qh);
+                mostrar_o_retido(p, &compositor, &qh);
             }
         }
     }
@@ -609,7 +633,7 @@ impl Gpu {
         }
         let chave = self.chave(buffer.upcast_ref());
         let mut e = self.estado.borrow_mut();
-        let qh = e.qh.clone();
+        let (qh, compositor) = (e.qh.clone(), e.compositor.clone());
         let dmabuf = e.dmabuf.clone();
         let Some(p) = e.paginas.get_mut(&id) else { return false };
         let b: Buffer = buffer.clone().upcast();
@@ -617,7 +641,7 @@ impl Gpu {
             Some(r) if r.falhou => return false,
             Some(Registro { wl: Some(wl), .. }) => {
                 let wl = wl.clone();
-                let acoes = mostrar(p, &qh, &wl, b, dano);
+                let acoes = mostrar(p, &compositor, &qh, &wl, b, dano);
                 e.depois.extend(acoes);
             }
             Some(_) => {
@@ -785,7 +809,7 @@ impl Gpu {
 
 /// Um quadro do motor para a subsuperfície: o primeiro da página fica retido (ver
 /// [`RETER_O_PRIMEIRO`]); os outros vão para a tela. Devolve o que avisar ao motor.
-fn mostrar(p: &mut Pagina, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, buffer: Buffer, dano: &[[i32; 4]]) -> Vec<Acao> {
+fn mostrar(p: &mut Pagina, compositor: &WlCompositor, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, buffer: Buffer, dano: &[[i32; 4]]) -> Vec<Acao> {
     let mut acoes = Vec::new();
     match chegada(p.quadros, p.retido.is_some()) {
         Chegada::Reter => {
@@ -809,7 +833,7 @@ fn mostrar(p: &mut Pagina, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, buffer: Buf
             }
         }
     }
-    anexar(p, qh, wl, (buffer.width(), buffer.height()), dano);
+    anexar(p, compositor, qh, wl, (buffer.width(), buffer.height()), dano);
     // Só o último quadro é avisado como mostrado (como na plataforma Wayland do WPE).
     p.na_tela = Some((p.quadros, buffer));
     acoes
@@ -817,18 +841,37 @@ fn mostrar(p: &mut Pagina, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, buffer: Buf
 
 /// O quadro retido esperou demais (a página só mandou um): vai para a tela. O motor já o
 /// tem como mostrado.
-fn mostrar_o_retido(p: &mut Pagina, qh: &QueueHandle<Ligacao>) {
+fn mostrar_o_retido(p: &mut Pagina, compositor: &WlCompositor, qh: &QueueHandle<Ligacao>) {
     let Some((wl, buffer, dano, _)) = p.retido.take() else { return };
     if depurar() {
         eprintln!("jangada: aba {}: o segundo quadro não veio; o primeiro vai para a tela", p.id);
     }
     // O dano dele valia contra o quadro de antes, que não estava na subsuperfície: tudo.
     let _ = dano;
-    anexar(p, qh, &wl, (buffer.width(), buffer.height()), &[]);
+    anexar(p, compositor, qh, &wl, (buffer.width(), buffer.height()), &[]);
 }
 
-/// Põe `wl` na subsuperfície e pede o aviso de quadro mostrado.
-fn anexar(p: &mut Pagina, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, px: (i32, i32), dano: &[[i32; 4]]) {
+/// O quadro na área: o pedaço do buffer e o tamanho dele ([`recorte`]), e a região opaca
+/// (só o que o quadro cobre: o resto da área é o furo da janela, que ela pinta). Vale no
+/// próximo `commit` da subsuperfície.
+fn ajustar(p: &Pagina, compositor: &WlCompositor, qh: &QueueHandle<Ligacao>) {
+    let (w, h) = if p.px == (0, 0) {
+        (p.area.2, p.area.3)
+    } else {
+        let ((fw, fh), dest) = recorte(p.px, (p.area.2, p.area.3), p.escala);
+        p.viewport.set_source(0.0, 0.0, fw, fh);
+        dest
+    };
+    p.viewport.set_destination(w, h);
+    // A página é opaca: o compositor não precisa desenhar o que fica embaixo.
+    let opaca = compositor.create_region(qh, ());
+    opaca.add(0, 0, w, h);
+    p.superficie.set_opaque_region(Some(&opaca));
+    opaca.destroy();
+}
+
+/// Põe `wl` (de `px` pixels) na subsuperfície e pede o aviso de quadro mostrado.
+fn anexar(p: &mut Pagina, compositor: &WlCompositor, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, px: (i32, i32), dano: &[[i32; 4]]) {
     if crate::plataforma::depurar_quadros() {
         eprintln!("jangada: quadro GPU entregue {} ms", crate::plataforma::ms());
     }
@@ -840,19 +883,21 @@ fn anexar(p: &mut Pagina, qh: &QueueHandle<Ligacao>, wl: &WlBuffer, px: (i32, i3
             p.superficie.damage_buffer(x, y, w, h);
         }
     }
+    let antes = std::mem::replace(&mut p.px, px);
+    if px != antes {
+        // O corte e o tamanho do quadro mudam com o tamanho do buffer.
+        ajustar(p, compositor, qh);
+        // O primeiro quadro da página (ou o primeiro depois de ela sair da tela), ou um de
+        // outro tamanho (um redimensionamento): a janela pintava a cor de fundo no furo, ou
+        // no que o quadro de antes não cobria, e precisa desenhar de novo.
+        crate::plataforma::QUADRO_NOVO.set(true);
+        if depurar() {
+            eprintln!("jangada: GPU mostrando {}x{} px na área {}x{} pt", px.0, px.1, p.area.2, p.area.3);
+        }
+    }
     p.quadros += 1;
     p.superficie.frame(qh, (p.id, p.quadros));
     p.superficie.commit();
-    // O primeiro quadro da página (ou o primeiro depois de ela sair da tela): a janela
-    // pintava a cor de fundo no furo enquanto esperava, e precisa desenhar de novo para
-    // abri-lo.
-    if p.px == (0, 0) {
-        crate::plataforma::QUADRO_NOVO.set(true);
-    }
-    if px != p.px && depurar() {
-        eprintln!("jangada: GPU mostrando {}x{} px na área {}x{} pt", px.0, px.1, p.area.2, p.area.3);
-    }
-    p.px = px;
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for Ligacao {
@@ -922,6 +967,7 @@ impl Dispatch<ZwpLinuxBufferParamsV1, (u32, u64)> for Ligacao {
                 return;
             }
         }
+        let compositor = st.compositor.clone();
         let Some(p) = st.paginas.get_mut(&id) else { return };
         match ev {
             Event::Created { buffer } => {
@@ -930,7 +976,7 @@ impl Dispatch<ZwpLinuxBufferParamsV1, (u32, u64)> for Ligacao {
                 r.wl = Some(buffer.clone());
                 if p.esperando.as_ref().is_some_and(|e| e.0 == chave) {
                     let (_, b, dano) = p.esperando.take().unwrap();
-                    let acoes = mostrar(p, qh, &buffer, b, &dano);
+                    let acoes = mostrar(p, &compositor, qh, &buffer, b, &dano);
                     st.depois.extend(acoes);
                 }
             }
@@ -1035,6 +1081,25 @@ mod testes {
         assert_eq!(proximo_vencimento([t, t + Duration::from_millis(90)].into_iter(), agora), Some(Duration::from_millis(50)));
         // Já vencido: agora (o disparo o põe na tela).
         assert_eq!(proximo_vencimento([t].into_iter(), t + Duration::from_secs(1)), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn o_quadro_vai_no_tamanho_dele_nunca_esticado() {
+        // O quadro do tamanho da área (escala 1 e 2): inteiro, no tamanho da área.
+        assert_eq!(recorte((1000, 600), (1000, 600), 1.0), ((1000.0, 600.0), (1000, 600)));
+        assert_eq!(recorte((2000, 1200), (1000, 600), 2.0), ((2000.0, 1200.0), (1000, 600)));
+        // A janela cresceu (o motor ainda manda 1000x600): o quadro fica em 1000x600, não
+        // esticado até 1200x700.
+        assert_eq!(recorte((1000, 600), (1200, 700), 1.0), ((1000.0, 600.0), (1000, 600)));
+        assert_eq!(recorte((2000, 1200), (1200, 700), 2.0), ((2000.0, 1200.0), (1000, 600)));
+        // A janela diminuiu: o quadro é cortado na área, não espremido.
+        assert_eq!(recorte((1000, 600), (900, 500), 1.0), ((900.0, 500.0), (900, 500)));
+        assert_eq!(recorte((2000, 1200), (900, 650), 2.0), ((1800.0, 1200.0), (900, 600)));
+        // Escala fracionária: 551 pt a 1,25 são 688,75 px, e o motor desenha 689. Um pixel a
+        // mais é arredondamento: o quadro vai inteiro, na área.
+        assert_eq!(recorte((689, 500), (551, 400), 1.25), ((689.0, 500.0), (551, 400)));
+        // Sem escala ainda (0): como 1.
+        assert_eq!(recorte((800, 600), (1000, 600), 0.0), ((800.0, 600.0), (800, 600)));
     }
 
     #[test]

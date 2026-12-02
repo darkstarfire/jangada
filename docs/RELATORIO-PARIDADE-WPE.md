@@ -43,11 +43,13 @@ O resumo:
   - Ctrl+clique (aba nova) e Shift+clique;
   - a tela cheia pelo botão do vídeo do YouTube, e a saída com Esc;
   - o vídeo em Full HD (1080p).
-- **O redimensionamento da janela** (7.14): no WPE a janela não tinha por onde ser
+- **O redimensionamento da janela** (7.14, 7.15): no WPE a janela não tinha por onde ser
   redimensionada. A correção é uma faixa de redimensionar nas bordas, no glove-ui, conferida
-  sem tela. O submódulo voltou ao fork até o Fabio mesclar o PR dela.
+  no Glove em 2/12. O submódulo voltou ao fork até o Fabio mesclar o PR dela. O arrasto
+  parecia "elástico": o quadro de antes era esticado até o tamanho novo. Agora ele fica no
+  tamanho dele (7.15).
 - **Falta:**
-  - conferir o redimensionamento no Glove com a tela acesa;
+  - conferir no Glove o arrasto sem o efeito elástico;
   - o `<select>`, enviar arquivo e soltar arquivos na página;
   - o WebRTC e o ritmo dos quadros numa tela de mais de 60 Hz;
   - os pacotes;
@@ -960,12 +962,65 @@ band in the edges of a window that draws its own frame"), sobre o `main` atual d
 (`ec037d4`). Ele já está em inglês e com o e-mail privado do GitHub. Serve a todo app com
 moldura própria no backend Wayland, não só à Jangada.
 
-**Falta:** conferir no Glove com a tela acesa: o cursor de redimensionar nas bordas, o
-arrastar e a página acompanhando.
+**No Glove** (2/12): a faixa funciona, a janela é redimensionada pelas bordas. Mas o arrasto
+parecia "elástico", o que levou ao 7.15.
+
+### 7.15 O redimensionamento "elástico"
+
+**O sintoma:** no Glove, redimensionando pela faixa, a página parecia elástica: ela se
+deformava a cada passo do arrasto e voltava ao normal logo depois.
+
+**A causa:** era a Jangada, não o glove-ui nem o Glove. O `Gpu::posicionar` punha o destino
+do `wp_viewport` da subsuperfície da página no tamanho da área nova assim que a janela
+mudava. Por um ou dois quadros, o motor ainda mandava o quadro do tamanho de antes, e o
+compositor o esticava (ou espremia) até a área nova. O próximo quadro, já do tamanho certo,
+voltava ao normal. A `docs/PORTE-WPE.md` já listava isso como não conferido.
+
+**A correção:**
+- O quadro vai no tamanho em que o motor o desenhou (`recorte`, em `gpu.rs`): o `wp_viewport`
+  recebe a fonte (o pedaço do buffer que cabe na área) e o destino (esse pedaço em pontos).
+  Ele é refeito quando a área muda (`posicionar`) e quando chega um buffer de outro tamanho
+  (`anexar`, no mesmo commit). Assim:
+  - um quadro maior que a área é cortado, não espremido;
+  - um quadro menor fica no tamanho dele, não esticado;
+  - um pixel a mais (o arredondamento da escala fracionária) não corta nada.
+- A região opaca da subsuperfície é só o que o quadro cobre.
+- A janela abre o furo só onde o quadro está (`Gpu::coberto`, `furo_e_sobras`, em
+  `motor_wpe.rs`). No resto da área, quando a janela cresceu e o quadro novo ainda não veio,
+  ela pinta a cor de fundo da página, em vez de deixar um buraco para a área de trabalho.
+- Um buffer de outro tamanho pede um novo desenho da janela (`QUADRO_NOVO`), para o furo
+  acompanhar.
+- Fora do redimensionamento nada muda: o quadro do tamanho da área vai inteiro, como antes.
+
+**Testes:**
+- `o_quadro_vai_no_tamanho_dele_nunca_esticado` (`gpu.rs`): escala 1, 2 e 1,25, a janela
+  maior e menor que o quadro, e sem escala ainda.
+- `o_quadro_velho_nao_estica_no_redimensionar` (`motor_wpe.rs`): o furo e as faixas com o
+  fundo, sem sobrepor, e meio ponto de arredondamento sem faixa.
+- **De ponta a ponta, sem tela:** labwc headless, a página com uma grade de linhas a cada
+  50 px. O mouse virtual arrasta a borda direita de 1188 a 700 e de volta, em 20 passos de
+  12 ms, com uma foto da tela atrás da outra durante o arrasto. Cada foto mede o espaço entre
+  as linhas e procura buraco (preto da área de trabalho dentro da janela).
+
+| | Fotos com a grade deformada | Espaço entre as linhas | Com buraco |
+|---|---|---|---|
+| Antes | 32 de 62 | 37 a 48 px diminuindo, 52 a 61 px aumentando | 0 |
+| Depois | 0 de 62 | 50 px em todas | 0 |
+
+  Num arrasto lento (passos de 120 ms), as duas versões ficam sem deformação: o motor
+  alcança a janela entre um passo e outro. Por isso o efeito aparecia no arrasto feito à
+  mão.
+
+**Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 35, WPE 71,
+glove-ui 18; clippy 51/44, sem piora. O `cargo test` do workspace inteiro do glove-ui tem uma
+falha que já está no `main` do Fabio, fora do porte: `glove-i18n`,
+`todos_traduzidos_para_ingles`, com "Desligado", "Ligado" e "Não perturbe" sem tradução.
+
+**Falta:** conferir no Glove, com a tela acesa, que o arrasto não parece mais elástico.
 
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
-   - o redimensionamento da janela pela faixa nova (7.14);
+   - o redimensionamento sem o efeito elástico (7.15);
    - a lista do `<select>`;
    - enviar arquivo (`<input type="file">`);
    - soltar e colar arquivos na página;
@@ -973,6 +1028,7 @@ arrastar e a página acompanhando.
    - o WebRTC (`ci/medir-wpe.sh`).
 
    Já conferidos (7.3, 7.5 a 7.7, 7.13, 7.14):
+   - a janela redimensionada pela faixa das bordas;
    - a página pela GPU, os cliques, o menu de contexto e a barra de menus;
    - a rolagem rápida e a janelinha das extensões;
    - a troca de abas, a seleção, copiar e colar;
@@ -997,7 +1053,7 @@ arrastar e a página acompanhando.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 47 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 48 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `94d5a6f`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.101) |
 | glove-ui `jangada/redimensionar` (no fork, **o submódulo**) | `f58cfbf`: a faixa de redimensionar sobre o `ec037d4` (7.14), à espera do PR |
@@ -1049,7 +1105,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `db3fe5b` | O arrastar entre a janelinha e a aba conferido no Glove (7.12, 7.13) |
 | `9dbb286`, `ae0b404` | O PR do glove-ui aberto no repositório do Fabio (`fabioaacarneiro/glove-ui#3`) e os commits dele com o e-mail privado do GitHub (7.13) |
 | `1050c0e` | O PR #3 mesclado; o submódulo no `main` do `fabioaacarneiro/glove-ui` (`ec037d4`, 7.13) |
-| (o seguinte) | O redimensionamento da janela no WPE: o submódulo na faixa de redimensionar do glove-ui (`f58cfbf`), os testes na sessão do Glove (7.14) |
+| `7daf4e6` | O redimensionamento da janela no WPE: o submódulo na faixa de redimensionar do glove-ui (`f58cfbf`), os testes na sessão do Glove (7.14) |
+| (o seguinte) | O redimensionamento sem o efeito elástico: o quadro no tamanho dele e o fundo no que ele não cobre (7.15) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1204,7 +1261,7 @@ Legenda:
 | Item | Estado | Observação |
 |---|---|---|
 | O que o glove-ui desenha sobre a área da página | **Parcial** | Fica embaixo da subsuperfície. O erro de carregamento vai numa faixa fora dela; listas e menus (superfícies próprias) ficam por cima |
-| Redimensionar | **Feito** | A janela não tinha por onde ser redimensionada no WPE: no GTK é a margem do GTK, e o Glove 0.15.21 só dá a borda dele às janelas com a barra dele. A faixa de 5 pontos nas bordas do glove-ui (`f58cfbf`) resolve: conferida sem tela, diminuindo, aumentando e pelo canto, com a página acompanhando (7.14). Falta conferir no Glove com a tela acesa |
+| Redimensionar | **Pronto** | A janela não tinha por onde ser redimensionada no WPE: no GTK é a margem do GTK, e o Glove 0.15.21 só dá a borda dele às janelas com a barra dele. A faixa de 5 pontos nas bordas do glove-ui (`f58cfbf`) resolve: conferida sem tela e no Glove em 2/12 (7.14). O quadro de antes não é mais esticado durante o arrasto, o efeito "elástico" (7.15, conferido sem tela; falta conferir no Glove) |
 | Cursores | **Parcial** | Só "pointer"/"text" → `Hand`/`Text`; o resto vira seta (o glove-ui não tem mais formas) |
 | Teclado | **Pronto** | `Ui::raw_keys()`: keydown/keyup com keycode XKB, repetição, teclas mortas ("´" + "a" = "á"); atalhos da Jangada não chegam à página. A tecla solta leva o keysym com que desceu, e as apertadas sobem quando o teclado sai da página (7.1). Acentos e cedilha conferidos no Glove em 2/12 (7.14) |
 | Mouse e rolagem | **Feito** | Os botões pela numeração do WPE (1, 2, 3), e não o código do kernel: sem isso o WebKit não fazia `click` (7.2, conferido sem tela). Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar), também em cima da janelinha (conferido no Glove: a seleção na janelinha para ao soltar em cima da aba, 7.13); a página que o mouse deixa (a aba ou a janelinha) recebe a saída (7.12); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |
