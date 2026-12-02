@@ -840,7 +840,7 @@ cima da aba. Antes, o soltar ia para a outra página, e a seleção seguia o mou
 Com este glove-ui, nada mais da janela pela placa falta conferir no Glove.
 
 **O PR para o Fabio:** https://github.com/fabioaacarneiro/glove-ui/pull/3, aberto em 2/12.
-- **Branch:** `jangada/wpe-port` do fork (`f135309`). Tem os mesmos 6 commits, com
+- **Branch:** `jangada/wpe-port` do fork (`07e70c8`, os commits com o e-mail privado do GitHub). Tem os mesmos 6 commits, com
   comentários, nomes internos e mensagens em inglês, como o Fabio escreve desde o 0.2.100.
 - **Conteúdo:** o código e as APIs públicas são os mesmos da `jangada/wpe-dmabuf`, que o
   submódulo continua usando.
