@@ -832,9 +832,12 @@ cima das subsuperfícies das páginas. Também sem problema aparente: o painel d
 janelinha de uma extensão: aberta pelo botão dela na barra, com a página da extensão
 aparecendo, e fechada com um clique fora. Conferido pela pessoa que usa, a olho.
 
-**Falta:** no Glove, com este glove-ui, o arrastar entre a janelinha e a aba (o botão
-apertado numa e solto na outra, corrigido sem tela na 7.12). Os cliques dentro da janelinha
-já tinham sido conferidos no Glove com o glove-ui anterior (7.7). A Jangada não usa as
+**O arrastar entre a janelinha e a aba** (a correção da 7.12), também conferido no Glove:
+com o botão apertado na janelinha e o mouse levado até a aba, a seleção continua na
+janelinha, vai até a borda dela sem passar para a aba, e para quando o botão é solto em
+cima da aba. Antes, o soltar ia para a outra página, e a seleção seguia o mouse solto.
+
+Com este glove-ui, nada mais da janela pela placa falta conferir no Glove. A Jangada não usa as
 camadas de rolagem do kit sobre a área da página, mas as subsuperfícies dos blocos e as
 das páginas ficam todas embaixo da janela.
 
@@ -868,7 +871,7 @@ das páginas ficam todas embaixo da janela.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 42 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 43 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `94d5a6f`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.101) |
 | glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `0caa427`, o que o submódulo aponta: 6 commits rebaseados sobre o 0.2.101 do upstream (7.13). `2b2a99b` (`Ui::wayland()`, `App::events_dispatched`), `26ecd8c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `43e9466` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `f47b5dd` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `1087acf` (`glove_menu_socket()`), `0caa427` (`Ui::screen()`). Os de antes do rebase (`6608a3a` a `118f92f`, sobre o 0.2.84), para que os commits antigos da Jangada achem o submódulo, ficam na tag `jangada-wpe-sobre-0.2.84` do fork |
@@ -914,7 +917,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `8fe433d` | O glove-ui sincronizado com o upstream (0.2.101) e o submódulo em `0caa427` (7.13) |
 | `3ee5f06` | A troca de abas conferida no Glove de verdade com o glove-ui 0.2.101 (7.13) |
 | `5739977` | O painel das extensões conferido no Glove com o glove-ui 0.2.101 (7.13) |
-| (o seguinte) | A janelinha das extensões conferida no Glove com o glove-ui 0.2.101 (7.13) |
+| `fe969fb` | A janelinha das extensões conferida no Glove com o glove-ui 0.2.101 (7.13) |
+| (o seguinte) | O arrastar entre a janelinha e a aba conferido no Glove (7.12, 7.13) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1072,7 +1076,7 @@ Legenda:
 | Redimensionar | **Parcial** | O quadro antigo aparece esticado até chegar o novo; não testado com a mão |
 | Cursores | **Parcial** | Só "pointer"/"text" → `Hand`/`Text`; o resto vira seta (o glove-ui não tem mais formas) |
 | Teclado | **Feito** | `Ui::raw_keys()`: keydown/keyup com keycode XKB, repetição, teclas mortas ("´" + "a" = "á"); atalhos da Jangada não chegam à página. A tecla solta leva o keysym com que desceu, e as apertadas sobem quando o teclado sai da página (7.1) |
-| Mouse e rolagem | **Feito** | Os botões pela numeração do WPE (1, 2, 3), e não o código do kernel: sem isso o WebKit não fazia `click` (7.2, conferido sem tela). Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar), também em cima da janelinha; a página que o mouse deixa (a aba ou a janelinha) recebe a saída (7.12); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |
+| Mouse e rolagem | **Feito** | Os botões pela numeração do WPE (1, 2, 3), e não o código do kernel: sem isso o WebKit não fazia `click` (7.2, conferido sem tela). Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar), também em cima da janelinha (conferido no Glove: a seleção na janelinha para ao soltar em cima da aba, 7.13); a página que o mouse deixa (a aba ou a janelinha) recebe a saída (7.12); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |
 | IME (`zwp_text_input_v3`) | **Em aberto** | O Glove não oferece o protocolo; `GloveIme` vazio |
 | Toque | **Em aberto** | O glove-ui não trata `wl_touch` e esta máquina não tem toque |
 | Janela ativa | **Feito** | Segue o foco do compositor (`ACTIVE`) e a tela cheia |
