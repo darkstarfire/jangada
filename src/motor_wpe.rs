@@ -506,6 +506,15 @@ pub struct Lugar {
     ativa: bool,
 }
 
+/// A página vai para o tamanho `novo` da área (pontos)? `atual`: o tamanho da `WPEView`
+/// dela. A janela redimensionada (pela borda do glove-ui ou pelo compositor) muda a área: a
+/// escolhida segue na hora (o motor desenha no tamanho novo, e a subsuperfície dela vai junto
+/// em `Gpu::posicionar`); as de trás ficam no tamanho em que estavam (o motor não as redesenha
+/// à toa) e seguem quando voltam, menos a que nunca teve tamanho (uma aba aberta atrás).
+fn redimensionar_pagina(atual: (i32, i32), novo: (i32, i32), escolhida: bool) -> bool {
+    novo.0 > 0 && novo.1 > 0 && atual != novo && (escolhida || atual.0 == 0)
+}
+
 /// A aba que vai para trás guarda o último quadro na subsuperfície (`Gpu::para_tras`)?
 /// Só com um quadro lá e na mesma área da janela de agora: com a janela de outro tamanho, a
 /// subsuperfície (que o compositor não recorta pela janela) apareceria fora dela, e a aba
@@ -583,7 +592,7 @@ impl Lugar {
             JANELA.with(|j| j.scale_changed(escala as f64));
         }
         let (w, h) = (area.w.round() as i32, area.h.round() as i32);
-        if w > 0 && h > 0 && (v.width(), v.height()) != (w, h) && (escolhida || v.width() == 0) {
+        if redimensionar_pagina((v.width(), v.height()), (w, h), escolhida) {
             v.resized(w, h);
         }
         let lugar = (area.x.round() as i32, area.y.round() as i32, w, h);
@@ -984,7 +993,7 @@ pub fn girar_glib() {
 
 #[cfg(test)]
 mod testes {
-    use super::{fecha_a_janelinha, guardar_atras, Guardados};
+    use super::{fecha_a_janelinha, guardar_atras, redimensionar_pagina, Guardados};
 
     #[test]
     fn a_aba_de_tras_guarda_o_quadro() {
@@ -995,6 +1004,19 @@ mod testes {
         assert!(!guardar_atras(area, area, false));
         // A janela mudou de tamanho com ela atrás: sai da tela (senão vazaria da janela).
         assert!(!guardar_atras(area, (0, 92, 900, 500), true));
+    }
+
+    #[test]
+    fn a_janela_redimensionada_leva_a_pagina_junto() {
+        // A janela ficou menor (arrastada pela borda): a aba escolhida vai para a área nova.
+        assert!(redimensionar_pagina((1100, 688), (912, 560), true));
+        // As de trás ficam como estavam até voltar (e então seguem, escolhidas).
+        assert!(!redimensionar_pagina((1100, 688), (912, 560), false));
+        // A aba aberta atrás, que nunca teve tamanho, já nasce no da área.
+        assert!(redimensionar_pagina((0, 0), (912, 560), false));
+        // O mesmo tamanho, ou uma área vazia (a janela minimizada, um quadro de medida): nada.
+        assert!(!redimensionar_pagina((912, 560), (912, 560), true));
+        assert!(!redimensionar_pagina((912, 560), (0, 560), true));
     }
 
     #[test]

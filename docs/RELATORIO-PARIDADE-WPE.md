@@ -1,8 +1,8 @@
 # Jangada → WPE WebKit: progresso e lacunas para a paridade
 
 Relatório da branch `jangada-WPEWebKit` (antes `port/wpe-webkit-glove-ui-fork`), atualizado em 2 de dezembro de 2026
-depois das fases 0 a 6, dos testes com a tela (7.1 a 7.6), da auditoria do código (7.12) e
-da sincronização do glove-ui com o upstream (7.13). Complementa o
+depois das fases 0 a 6, dos testes com a tela (7.1 a 7.6), da auditoria do código (7.12),
+da sincronização do glove-ui com o upstream (7.13) e do redimensionamento da janela (7.14). Complementa o
 `docs/PORTE-WPE.md`. A auditoria original (antes das fases) está no histórico do Git, no
 commit `0dc52f1`. Para compilar e rodar o porte (o WPE WebKit, as dependências, os
 comandos, as variáveis de ambiente e as armadilhas): `docs/COMPILAR-WPE.md`.
@@ -35,12 +35,26 @@ O resumo:
 - **O glove-ui no 0.2.101** (7.13): os 6 commits do porte foram rebaseados sobre os 17
   novos do `fabioaacarneiro/glove-ui`. Com a janela pintada pela placa, a página continua
   aparecendo pelo buraco (conferido sem tela). O Fabio mesclou o PR (#3), e o submódulo
-  passou a apontar para o `main` dele: o porte não depende mais do fork.
-- **Falta:** conferir com a mão o resto da entrada (teclas e acentos, colar, `<select>`,
-  enviar arquivo, tela cheia, Ctrl+clique, arrastar, redimensionar), medir vídeo 1080p e
-  WebRTC com a tela, conferir o ritmo novo no Glove com a tela acesa, e os bloqueios externos (IME e sincronização explícita no Glove, o
-  inspetor com o sandbox). A lista inteira está em "O que falta para trocar o motor
-  padrão".
+  passou a apontar para o `main` dele.
+- **Validado na sessão do Glove** (2/12, 7.14):
+  - a troca de abas sem área transparente;
+  - a seleção arrastando, copiar e colar;
+  - acentos e cedilha;
+  - Ctrl+clique (aba nova) e Shift+clique;
+  - a tela cheia pelo botão do vídeo do YouTube, e a saída com Esc;
+  - o vídeo em Full HD (1080p).
+- **O redimensionamento da janela** (7.14): no WPE a janela não tinha por onde ser
+  redimensionada. A correção é uma faixa de redimensionar nas bordas, no glove-ui, conferida
+  sem tela. O submódulo voltou ao fork até o Fabio mesclar o PR dela.
+- **Falta:**
+  - conferir o redimensionamento no Glove com a tela acesa;
+  - o `<select>`, enviar arquivo e soltar arquivos na página;
+  - o WebRTC e o ritmo dos quadros numa tela de mais de 60 Hz;
+  - os pacotes;
+  - os bloqueios externos: o IME e a sincronização explícita no Glove, e o inspetor com o
+    sandbox.
+
+  A lista inteira está em "O que falta para trocar o motor padrão".
 - **O motor padrão continua o WebKitGTK.** O WPE é opção de build
   (`JANGADA_MOTOR_TIPO=wpe`).
 
@@ -868,22 +882,111 @@ entraram como foram mandados, e o `main` dele ficou idêntico à branch do PR.
 - **Diferença para a `jangada/wpe-dmabuf`:** o código é o mesmo; só os comentários, os
   nomes internos e as mensagens estão em inglês.
 
+### 7.14 Os testes na sessão do Glove e o redimensionamento da janela
+**Validado na sessão do Glove** (2/12, tela acesa, `1050c0e` com o glove-ui `ec037d4`),
+pela pessoa que usa:
+- a troca de abas, sem área transparente;
+- a seleção arrastando, copiar e colar;
+- acentos e cedilha (as teclas mortas);
+- Ctrl+clique (o link numa aba nova) e Shift+clique (na aba atual);
+- a tela cheia pelo botão do vídeo do YouTube, e a saída com Esc;
+- o vídeo em Full HD (1080p).
+
+**O que não funcionava:** a janela da Jangada não se redimensionava no WPE.
+
+**A causa:** a janela da Jangada desenha a própria moldura (decoração do cliente), e no WPE
+ninguém dava a ela por onde ser redimensionada.
+- **No GTK**, o próprio GTK guarda uma margem invisível em volta da janela e redimensiona
+  por ela. Por isso a Jangada esconde a alça do canto do kit (`ui.hide_resize_grip()`): a
+  alça ficava por cima da página.
+- **No WPE**, a janela é do backend Wayland do glove-ui. Ele só tinha essa alça do canto
+  (`resize_req`, sempre `BottomRight`), que a Jangada esconde.
+- **O compositor:** o Glove dá uma borda de redimensionar logo fora da janela, mas até o
+  0.15.40 só às janelas com a barra dele (`if ssd`, em `crates/compositor/src/shell.rs`).
+  O 0.15.41 (30/11, `df356db` no repositório do Glove) a estendeu a todas. O Glove desta
+  máquina é o **0.15.21** (pacote de 27/11), sem essa borda. O labwc também não dá borda a
+  janelas com decoração do cliente.
+
+**O que não era a causa:**
+- **As subsuperfícies das páginas:** elas cobrem as bordas da esquerda, da direita e de baixo
+  da janela, mas têm a região de entrada vazia (`Gpu::nova_pagina`), então o mouse passa
+  para a janela.
+- **O caminho do tamanho:** quando o `configure` traz um tamanho novo, a aba escolhida vai
+  junto (`WPEView::resized` e a subsuperfície em `Gpu::posicionar`).
+
+**A correção** (no glove-ui, `f58cfbf` na branch `jangada/redimensionar` do fork):
+- **A faixa:** janelas com decoração do cliente (o `configure` diz
+  `DecorationMode::Client`), de tamanho variável, sem estarem maximizadas nem em tela cheia,
+  ganham uma faixa de 5 pontos dentro das bordas. Nos cantos, 16 pontos ao longo da borda
+  redimensionam nas duas direções.
+- **O clique:** um clique com o botão esquerdo na faixa chama `xdg_toplevel.resize` com a
+  borda certa. O app não vê o apertar nem o soltar.
+- **O cursor:** vira a seta da borda (`n/s/e/w/nw/ne/sw/se-resize`) assim que o mouse entra
+  na faixa.
+- **Com o Glove 0.15.41 ou mais novo**, a borda de fora (do compositor) e a de dentro (do
+  glove-ui) valem as duas.
+- **O que a faixa custa:** ela fica por cima dos 5 pontos da borda da página. É o preço de
+  não depender do compositor; a barra de rolagem da página tem uns 15.
+
+**Na Jangada:**
+- a regra de qual página segue o tamanho novo saiu do `Lugar::pôr` para a
+  `redimensionar_pagina`, com teste;
+- o comentário do `hide_resize_grip` diz por onde a janela se redimensiona em cada backend.
+
+**Testes:**
+- **No glove-ui:** `resize_band_edges` (cada borda e canto, o meio e fora da janela) e
+  `resize_band_only_where_it_belongs` (sem a faixa em janela fixa, decorada pelo
+  compositor, maximizada ou em tela cheia).
+- **Na Jangada:** `a_janela_redimensionada_leva_a_pagina_junto`.
+- **De ponta a ponta, sem tela** (labwc headless 1280×800, o WPE debug, o mouse virtual
+  arrastando):
+
+| Arrasto | glove-ui `ec037d4` (antes) | Com a faixa (`f58cfbf`) |
+|---|---|---|
+| Borda direita, de 1188 a 1000 | não muda (1100×760) | 912×760 |
+| Borda de baixo, de 778 a 650 | não muda | 912×632 |
+| Borda direita, de 1000 a 1170 (aumentar) | | 1082×760 |
+| Canto de cima à esquerda, de (91, 21) a (200, 120) | | 973×661 |
+
+  Em todos, a página acompanhou o tamanho novo, sem sobra para fora da janela nem buraco.
+
+**O submódulo:** a correção ainda não está no `fabioaacarneiro/glove-ui`. O submódulo
+aponta para o `f58cfbf` no fork: o `.gitmodules` voltou para
+`https://github.com/darkstarfire/glove-ui.git`, branch `jangada/redimensionar`, para um
+clone novo achar o commit. Quando o Fabio mesclar, o `.gitmodules` volta para o `main` dele.
+
+**O próximo PR para o `fabioaacarneiro/glove-ui`:** só o `f58cfbf` ("glove-ui: the resize
+band in the edges of a window that draws its own frame"), sobre o `main` atual dele
+(`ec037d4`). Ele já está em inglês e com o e-mail privado do GitHub. Serve a todo app com
+moldura própria no backend Wayland, não só à Jangada.
+
+**Falta:** conferir no Glove com a tela acesa: o cursor de redimensionar nas bordas, o
+arrastar e a página acompanhando.
+
 ### O que falta para trocar o motor padrão
-1. Na sessão Wayland com a tela acesa, o que ainda não foi conferido com a mão: teclas e
-   acentos, colar, `<select>`, enviar arquivo, tela cheia, e o que a 7.1 corrigiu sem tela
-   (Ctrl+clique e Shift+clique, arrastar para selecionar e soltar fora da página, inércia
-   do touchpad, teclas que não ficam presas, soltar e colar arquivo com a página parada,
-   redimensionar sem piscar); `ci/medir-wpe.sh` com vídeo 1080p e WebRTC. Já conferidos:
-   a página pela GPU, o clique esquerdo, o botão direito e o menu de contexto, a barra de
-   menus, a rolagem rápida e os cliques na janelinha das extensões (7.3, 7.5, 7.6, 7.7);
-   a janelinha e os cliques no player, sem tela (7.2).
+1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
+   - o redimensionamento da janela pela faixa nova (7.14);
+   - a lista do `<select>`;
+   - enviar arquivo (`<input type="file">`);
+   - soltar e colar arquivos na página;
+   - a inércia do touchpad;
+   - o WebRTC (`ci/medir-wpe.sh`).
+
+   Já conferidos (7.3, 7.5 a 7.7, 7.13, 7.14):
+   - a página pela GPU, os cliques, o menu de contexto e a barra de menus;
+   - a rolagem rápida e a janelinha das extensões;
+   - a troca de abas, a seleção, copiar e colar;
+   - acentos e cedilha, Ctrl+clique e Shift+clique;
+   - a tela cheia do vídeo com Esc, e o vídeo em 1080p.
 2. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
 3. O ritmo dos quadros (7.8) conferido no Glove de verdade com a tela acesa, e numa tela
    de mais de 60 Hz (a troca de abas, 7.9, já foi conferida no Glove em 2/12, 7.13); a sincronização explícita quando o Glove tiver o protocolo.
 4. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
    leitura do buffer pela GPU (EGL) no lugar do `gbm_bo_map`.
-5. Os pacotes com o motor WPE (7.11):
+5. O PR da faixa de redimensionar (`f58cfbf`) para o `fabioaacarneiro/glove-ui`; depois de
+   mesclado, o `.gitmodules` de volta ao `main` dele (7.14).
+6. Os pacotes com o motor WPE (7.11):
    - a compilação inteira do motor WPE, pelo job manual `slackware` do `wpe.yml` (aqui só
      foi até o CMake);
    - o motor junto no `.deb`/`.rpm` para o Debian trixie, o Ubuntu e o Fedora, que não
@@ -894,10 +997,11 @@ entraram como foram mandados, e o `main` dele ficou idêntico à branch do PR.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 46 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 47 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `94d5a6f`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.101) |
-| glove-ui `main` do `fabioaacarneiro/glove-ui` (**o submódulo**) | `ec037d4`, o merge do PR #3: o 0.2.101 com os 6 commits do porte em inglês (`aab194a` a `07e70c8`) |
+| glove-ui `jangada/redimensionar` (no fork, **o submódulo**) | `f58cfbf`: a faixa de redimensionar sobre o `ec037d4` (7.14), à espera do PR |
+| glove-ui `main` do `fabioaacarneiro/glove-ui` | `ec037d4`, o merge do PR #3: o 0.2.101 com os 6 commits do porte em inglês (`aab194a` a `07e70c8`) |
 | glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `0caa427`, o que o submódulo apontava até 2/12: 6 commits rebaseados sobre o 0.2.101 do upstream (7.13). `2b2a99b` (`Ui::wayland()`, `App::events_dispatched`), `26ecd8c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `43e9466` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `f47b5dd` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `1087acf` (`glove_menu_socket()`), `0caa427` (`Ui::screen()`). Os de antes do rebase (`6608a3a` a `118f92f`, sobre o 0.2.84), para que os commits antigos da Jangada achem o submódulo, ficam na tag `jangada-wpe-sobre-0.2.84` do fork |
 
 Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
@@ -944,7 +1048,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `fe969fb` | A janelinha das extensões conferida no Glove com o glove-ui 0.2.101 (7.13) |
 | `db3fe5b` | O arrastar entre a janelinha e a aba conferido no Glove (7.12, 7.13) |
 | `9dbb286`, `ae0b404` | O PR do glove-ui aberto no repositório do Fabio (`fabioaacarneiro/glove-ui#3`) e os commits dele com o e-mail privado do GitHub (7.13) |
-| (o seguinte) | O PR #3 mesclado; o submódulo no `main` do `fabioaacarneiro/glove-ui` (`ec037d4`, 7.13) |
+| `1050c0e` | O PR #3 mesclado; o submódulo no `main` do `fabioaacarneiro/glove-ui` (`ec037d4`, 7.13) |
+| (o seguinte) | O redimensionamento da janela no WPE: o submódulo na faixa de redimensionar do glove-ui (`f58cfbf`), os testes na sessão do Glove (7.14) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1049,12 +1154,12 @@ Legenda:
 | Diálogos JS (alert, confirm, prompt) | **Feito** | `connect_script_dialog` em `motor.rs` |
 | Permissões (câmera, microfone, localização, notificação) | **Feito** | `connect_permission_request`; o pedido de mídia em `motor_wpe::midia` |
 | Pop-ups, `window.open`, clique do meio | **Feito** | `create` com recusa e `decide-policy` em `motor.rs` |
-| Ctrl+clique (aba nova) e Shift+clique num link | **Feito** | (Antes da 7.2 nenhum clique virava `click`.) Os eventos do mouse levam os modificadores do teclado desde a auditoria (7.1); antes iam vazios e o `decide-policy` nunca via o Ctrl |
+| Ctrl+clique (aba nova) e Shift+clique num link | **Pronto** | Conferidos no Glove em 2/12: o Ctrl+clique abre o link numa aba nova, e o Shift+clique na aba atual (7.14). Os eventos do mouse levam os modificadores do teclado desde a auditoria (7.1) |
 | Menu de contexto | **Pronto** | `connect_context_menu`; o menu é o do Glove (`CTX`). Conferido no Glove de verdade com entrada real, com as ações; o direito não fica preso depois do menu (7.3) |
 | Lista do `<select>` | **Feito** | `show-option-menu`; a lista é desenhada pela Jangada |
 | Escolher arquivo para enviar | **Feito** | `run-file-chooser` + o seletor do glove-ui |
 | Buscar na página (Ctrl+F) | **Feito** | `FindController` em `motor.rs` |
-| Tela cheia (vídeo, F11) | **Feito** | `GloveToplevel` repassa a `Ui::set_fullscreen`; o estado confirmado pelo compositor volta ao motor |
+| Tela cheia (vídeo, F11) | **Pronto** | `GloveToplevel` repassa a `Ui::set_fullscreen`; o estado confirmado pelo compositor volta ao motor. Conferida no Glove em 2/12: o botão de tela cheia do vídeo do YouTube e a saída com Esc (7.14) |
 | Notificações da página | **Feito** | `connect_show_notification` |
 | Processo da página caiu (recuperar) | **Feito** | `connect_web_process_terminated` |
 | Código-fonte (Ctrl+U) | **Feito** | `motor::codigo_fonte` |
@@ -1089,8 +1194,8 @@ Legenda:
 | Ajustes e página inicial | **Feito** | Independem do motor |
 | Apagar dados de navegação | **Feito** | Pela ffi (o `clear` da crate não faz nada) |
 | Copiar imagem | **Feito** | `ui.copy_files`: o glove-ui oferece PNG e o arquivo |
-| Área de transferência da página (Ctrl+C/V no site) | **Pronto** | Copiar e Recortar pelo motor, em qualquer frame (também num iframe de outro site), por uma `WPEClipboard` da display; `execCommand('copy')` e `navigator.clipboard` chegam ao sistema; colar texto e arquivos pelo glove-ui (7.4) |
-| Vídeo | **Parcial** | O YouTube toca (medido sem tela: 47% no `WPEWebProcess`); 1080p com tela não medido |
+| Área de transferência da página (Ctrl+C/V no site) | **Pronto** | Copiar e Recortar pelo motor, em qualquer frame (também num iframe de outro site), por uma `WPEClipboard` da display; `execCommand('copy')` e `navigator.clipboard` chegam ao sistema; colar texto e arquivos pelo glove-ui (7.4). Seleção, copiar e colar conferidos no Glove em 2/12 (7.14) |
+| Vídeo | **Pronto** | O YouTube toca; em Full HD (1080p) conferido no Glove em 2/12 (7.14). Medido sem tela: 47% de CPU no `WPEWebProcess` |
 | Áudio, WebRTC, MSE, EME | **Em aberto** | GStreamer ligado ao `libWPEWebKit`; não testados |
 | Corretor ortográfico (pt_BR, en_US) | **Feito** | O WPE do sistema liga o `enchant-2` |
 
@@ -1099,9 +1204,9 @@ Legenda:
 | Item | Estado | Observação |
 |---|---|---|
 | O que o glove-ui desenha sobre a área da página | **Parcial** | Fica embaixo da subsuperfície. O erro de carregamento vai numa faixa fora dela; listas e menus (superfícies próprias) ficam por cima |
-| Redimensionar | **Parcial** | O quadro antigo aparece esticado até chegar o novo; não testado com a mão |
+| Redimensionar | **Feito** | A janela não tinha por onde ser redimensionada no WPE: no GTK é a margem do GTK, e o Glove 0.15.21 só dá a borda dele às janelas com a barra dele. A faixa de 5 pontos nas bordas do glove-ui (`f58cfbf`) resolve: conferida sem tela, diminuindo, aumentando e pelo canto, com a página acompanhando (7.14). Falta conferir no Glove com a tela acesa |
 | Cursores | **Parcial** | Só "pointer"/"text" → `Hand`/`Text`; o resto vira seta (o glove-ui não tem mais formas) |
-| Teclado | **Feito** | `Ui::raw_keys()`: keydown/keyup com keycode XKB, repetição, teclas mortas ("´" + "a" = "á"); atalhos da Jangada não chegam à página. A tecla solta leva o keysym com que desceu, e as apertadas sobem quando o teclado sai da página (7.1) |
+| Teclado | **Pronto** | `Ui::raw_keys()`: keydown/keyup com keycode XKB, repetição, teclas mortas ("´" + "a" = "á"); atalhos da Jangada não chegam à página. A tecla solta leva o keysym com que desceu, e as apertadas sobem quando o teclado sai da página (7.1). Acentos e cedilha conferidos no Glove em 2/12 (7.14) |
 | Mouse e rolagem | **Feito** | Os botões pela numeração do WPE (1, 2, 3), e não o código do kernel: sem isso o WebKit não fazia `click` (7.2, conferido sem tela). Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar), também em cima da janelinha (conferido no Glove: a seleção na janelinha para ao soltar em cima da aba, 7.13); a página que o mouse deixa (a aba ou a janelinha) recebe a saída (7.12); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |
 | IME (`zwp_text_input_v3`) | **Em aberto** | O Glove não oferece o protocolo; `GloveIme` vazio |
 | Toque | **Em aberto** | O glove-ui não trata `wl_touch` e esta máquina não tem toque |
@@ -1124,7 +1229,7 @@ Legenda:
 | Workflows do GitHub | **Pronto** | `wpe.yml`: compilar, testar e o clippy no Arch; a WPE Platform nas distribuições; o pacote do Slackware à mão. Verde no GitHub (run 46747703141). Clippy do WPE: 44 avisos, nenhum nos arquivos do porte (7.12) |
 | WPE das distribuições | **Conferido** | Com a WPE Platform: Arch (2.54.3) e Debian sid (2.54.4). Sem: Debian trixie (2.48.3), Ubuntu 26.04 e Fedora 44 (sem pacote) |
 | `bwrap` do WPE do sistema | **Pronto** | Recompilado com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap` e instalado em 1º/12: a biblioteca grava `/usr/bin/bwrap` e não depende mais do `/usr/local/bin/bwrap` (que ainda existe e pode sair). O pacote Slackware da Jangada desliga o sandbox, então não precisa |
-| Submódulo no GitHub | **Pronto** | Aponta para o `main` do `fabioaacarneiro/glove-ui` (`ec037d4`), com o PR #3 mesclado: o porte não depende mais do fork (7.13) |
+| Submódulo no GitHub | **Parcial** | O PR #3 foi mesclado (7.13), mas a faixa de redimensionar (`f58cfbf`) ainda só está no fork: o submódulo aponta para a branch `jangada/redimensionar` do `darkstarfire/glove-ui` até o PR dela ser mesclado (7.14) |
 
 ## 5. O plano das fases
 

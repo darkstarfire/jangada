@@ -4034,7 +4034,9 @@ impl App for Navegador {
             top += self.barra_achar(ui, top);
         }
         // Sem o puxador do kit no canto (ele ficava por cima da página): a janela se
-        // redimensiona pelas bordas. Depois dos botões da janela (o zoom continua ligado).
+        // redimensiona pelas bordas. No GTK, pela margem invisível do GTK; no WPE (o backend
+        // Wayland do glove-ui), pela faixa de 5 pontos dentro das bordas que o glove-ui dá às
+        // janelas com moldura própria. Depois dos botões da janela (o zoom continua ligado).
         ui.hide_resize_grip();
         let aviso = self.aviso.as_ref().map(|(_, t)| t.elapsed()).filter(|d| *d < Duration::from_secs(5));
         if let Some(d) = aviso {
