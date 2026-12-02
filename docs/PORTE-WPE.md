@@ -139,8 +139,10 @@ OpenGL ES (`GLOVE_NO_GPU_WINDOW=1` volta à CPU). O buraco que a Jangada abre pa
 página (`clear_rect`) continua transparente nos dois modos (RELATORIO-PARIDADE-WPE.md,
 7.13).
 
-A janela da Jangada desenha a própria moldura. No backend Wayland, ela se redimensiona por
-uma faixa de 5 pontos dentro das bordas, que o glove-ui dá às janelas com decoração do
+A janela da Jangada desenha a própria moldura. No WPE, a alça de redimensionar do glove-ui
+aparece no canto de baixo à direita, por cima da página, e o clique nela não vai para a
+página (`entrada::no_puxador`); no GTK ela fica escondida. No backend Wayland, a janela
+também se redimensiona por uma faixa de 5 pontos dentro das bordas, que o glove-ui dá às janelas com decoração do
 cliente (`resize_edge`, na branch `jangada/redimensionar` do fork, até o PR ser mesclado).
 No GTK, é a margem invisível do GTK. O Glove 0.15.41 ou mais novo também dá uma borda dele
 logo fora da janela (RELATORIO-PARIDADE-WPE.md, 7.14).

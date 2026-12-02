@@ -47,9 +47,11 @@ O resumo:
   redimensionada. A correção é uma faixa de redimensionar nas bordas, no glove-ui, conferida
   no Glove em 2/12. O submódulo voltou ao fork até o Fabio mesclar o PR dela. O arrasto
   parecia "elástico": o quadro de antes era esticado até o tamanho novo. Agora ele fica no
-  tamanho dele (7.15).
+  tamanho dele (7.15), o que o Glove confirmou. A alça de redimensionar do canto voltou no
+  WPE (7.16).
 - **Falta:**
-  - conferir no Glove o arrasto sem o efeito elástico;
+  - o arrasto ainda não é suave no Glove, e o vídeo do YouTube fica preto depois de muitos
+    redimensionamentos (7.16): a placa de 2 GB enche com o cache de GPU do WebKit;
   - o `<select>`, enviar arquivo e soltar arquivos na página;
   - o WebRTC e o ritmo dos quadros numa tela de mais de 60 Hz;
   - os pacotes;
@@ -1016,11 +1018,74 @@ glove-ui 18; clippy 51/44, sem piora. O `cargo test` do workspace inteiro do glo
 falha que já está no `main` do Fabio, fora do porte: `glove-i18n`,
 `todos_traduzidos_para_ingles`, com "Desligado", "Ligado" e "Não perturbe" sem tradução.
 
-**Falta:** conferir no Glove, com a tela acesa, que o arrasto não parece mais elástico.
+**No Glove** (2/12): o arrasto não parece mais elástico.
+
+### 7.16 A alça do canto, o arrasto pouco suave e o vídeo preto
+
+O teste no Glove depois do 7.15 trouxe três pontos.
+
+**1. A alça de redimensionar no canto de baixo à direita, como nos outros apps do Glove.**
+O glove-ui já a tem (`Ui::resize_grip`, 15 pontos), e no backend Wayland ela já pede
+`xdg_toplevel.resize` pelo canto. A Jangada a escondia (`hide_resize_grip`) porque no GTK a
+página é um widget do GTK por cima do desenho do kit. No WPE a página fica embaixo da
+janela, e a alça aparece por cima dela. Então:
+- no WPE, a alça aparece, menos em tela cheia; no GTK continua escondida;
+- o clique na alça não vai para a página (`entrada::no_puxador`).
+
+Testes:
+- `o_canto_do_puxador_nao_e_da_pagina` (`entrada.rs`).
+- De ponta a ponta, sem tela: uma página que conta os cliques.
+  - O clique na página conta.
+  - O clique na alça não conta.
+  - O arrasto a partir da alça (fora da faixa de 5 pontos) leva a janela de 1100×720 a
+    917×607.
+
+**2. O vídeo do YouTube fica preto depois de muitos redimensionamentos.** Reproduzido sem
+tela, com a memória da placa medida (`nvidia-smi`; a placa tem 2 GB):
+- Com o YouTube tocando, 20 arrastos rápidos levam a placa de 690 para cerca de 1260 MiB.
+- Quem guarda a memória é o processo da página: matar só o `WPEWebProcess` do YouTube baixa
+  de 1261 para 551 MiB.
+- A Jangada não fica com ela. O log novo de cada buffer DMA-BUF diz quantos a página tem
+  vivos, e nunca passou de 2.
+- Não é vazamento:
+  - numa página leve, a memória sobe uns 270 MiB nos primeiros arrastos e para;
+  - fica nisso mesmo 60 s depois de o arrasto parar;
+  - com o YouTube, passa de 500 MiB, cai e volta a subir.
+  - É um cache de GPU do WebKit com teto. O teto não leva em conta o que sobra na placa, e o
+    `libWPEWebKit` não tem variável que o limite.
+- Com 1 GB da placa ocupado por outro processo (no lugar do Glove e dos outros apps), o
+  player do YouTube parou em 2 de 3 rodadas de 40 a 70 arrastos: "Something went wrong" e a
+  área do vídeo escura. O log não teve erro do GStreamer nem processo caído.
+- Sem a memória ocupada, ele passou pelas mesmas rodadas tocando.
+
+O que não resolveu: mandar ao motor um tamanho por vez (o próximo só depois do quadro do
+anterior). Não mudou o teto da memória nem os quadros da página durante o arrasto, e saiu.
+
+**3. O arrasto não é suave.** Medido sem tela (`GLOVE_PROF`):
+- A janela acompanha: a mediana entre os quadros dela durante o arrasto é 17,5 ms.
+- A página leve faz um quadro do tamanho novo a cada dois da janela.
+- Com o YouTube tocando, a página não faz quadro nenhum até o arrasto parar. Mas aqui o
+  vídeo 4K 60 decodificado na CPU já deixa a página em 13 a 20 quadros por segundo, então
+  esta medida não serve para o Glove.
+- A causa na sessão do Glove ainda não foi achada. Falta o log com `GLOVE_PROF=1` e
+  `JANGADA_WPE_DEBUG=1` de um arrasto lá.
+
+**Falta:**
+- conferir a alça no Glove;
+- o log de um arrasto no Glove;
+- a memória da placa (`nvidia-smi`) quando o vídeo ficar preto lá.
+
+**Os ambientes de teste.** No labwc sem tela:
+- o vídeo por `file://` dá erro 4 (fonte não suportada);
+- por HTTP, ele precisa de um servidor que atenda pedidos com `Range`;
+- um vídeo progressivo aparece verde parado pelo sink GL do GStreamer, e com
+  `WEBKIT_GST_DISABLE_GL_SINK=1` aparece certo. O YouTube (MSE) aparece certo sem isso.
 
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
-   - o redimensionamento sem o efeito elástico (7.15);
+   - a alça de redimensionar do canto (7.16);
+   - o arrasto ainda pouco suave, e o vídeo preto depois de muitos redimensionamentos
+     (7.16): os logs de lá;
    - a lista do `<select>`;
    - enviar arquivo (`<input type="file">`);
    - soltar e colar arquivos na página;
@@ -1028,7 +1093,7 @@ falha que já está no `main` do Fabio, fora do porte: `glove-i18n`,
    - o WebRTC (`ci/medir-wpe.sh`).
 
    Já conferidos (7.3, 7.5 a 7.7, 7.13, 7.14):
-   - a janela redimensionada pela faixa das bordas;
+   - a janela redimensionada pela faixa das bordas, sem o efeito elástico;
    - a página pela GPU, os cliques, o menu de contexto e a barra de menus;
    - a rolagem rápida e a janelinha das extensões;
    - a troca de abas, a seleção, copiar e colar;
@@ -1053,7 +1118,7 @@ falha que já está no `main` do Fabio, fora do porte: `glove-i18n`,
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 48 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 49 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `94d5a6f`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.101) |
 | glove-ui `jangada/redimensionar` (no fork, **o submódulo**) | `f58cfbf`: a faixa de redimensionar sobre o `ec037d4` (7.14), à espera do PR |
@@ -1106,7 +1171,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `9dbb286`, `ae0b404` | O PR do glove-ui aberto no repositório do Fabio (`fabioaacarneiro/glove-ui#3`) e os commits dele com o e-mail privado do GitHub (7.13) |
 | `1050c0e` | O PR #3 mesclado; o submódulo no `main` do `fabioaacarneiro/glove-ui` (`ec037d4`, 7.13) |
 | `7daf4e6` | O redimensionamento da janela no WPE: o submódulo na faixa de redimensionar do glove-ui (`f58cfbf`), os testes na sessão do Glove (7.14) |
-| (o seguinte) | O redimensionamento sem o efeito elástico: o quadro no tamanho dele e o fundo no que ele não cobre (7.15) |
+| `3a74de1` | O redimensionamento sem o efeito elástico: o quadro no tamanho dele e o fundo no que ele não cobre (7.15) |
+| (o seguinte) | A alça de redimensionar do canto no WPE; o vídeo preto e o arrasto pouco suave medidos (7.16) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1261,7 +1327,7 @@ Legenda:
 | Item | Estado | Observação |
 |---|---|---|
 | O que o glove-ui desenha sobre a área da página | **Parcial** | Fica embaixo da subsuperfície. O erro de carregamento vai numa faixa fora dela; listas e menus (superfícies próprias) ficam por cima |
-| Redimensionar | **Pronto** | A janela não tinha por onde ser redimensionada no WPE: no GTK é a margem do GTK, e o Glove 0.15.21 só dá a borda dele às janelas com a barra dele. A faixa de 5 pontos nas bordas do glove-ui (`f58cfbf`) resolve: conferida sem tela e no Glove em 2/12 (7.14). O quadro de antes não é mais esticado durante o arrasto, o efeito "elástico" (7.15, conferido sem tela; falta conferir no Glove) |
+| Redimensionar | **Parcial** | A janela não tinha por onde ser redimensionada no WPE: no GTK é a margem do GTK, e o Glove 0.15.21 só dá a borda dele às janelas com a barra dele. A faixa de 5 pontos nas bordas do glove-ui (`f58cfbf`) resolve: conferida sem tela e no Glove em 2/12 (7.14). O quadro de antes não é mais esticado durante o arrasto (7.15, conferido no Glove). A alça do canto aparece no WPE (7.16). Faltam a fluidez do arrasto no Glove e o vídeo que fica preto depois de muitos redimensionamentos (o cache de GPU do WebKit enche a placa de 2 GB, 7.16) |
 | Cursores | **Parcial** | Só "pointer"/"text" → `Hand`/`Text`; o resto vira seta (o glove-ui não tem mais formas) |
 | Teclado | **Pronto** | `Ui::raw_keys()`: keydown/keyup com keycode XKB, repetição, teclas mortas ("´" + "a" = "á"); atalhos da Jangada não chegam à página. A tecla solta leva o keysym com que desceu, e as apertadas sobem quando o teclado sai da página (7.1). Acentos e cedilha conferidos no Glove em 2/12 (7.14) |
 | Mouse e rolagem | **Feito** | Os botões pela numeração do WPE (1, 2, 3), e não o código do kernel: sem isso o WebKit não fazia `click` (7.2, conferido sem tela). Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar), também em cima da janelinha (conferido no Glove: a seleção na janelinha para ao soltar em cima da aba, 7.13); a página que o mouse deixa (a aba ou a janelinha) recebe a saída (7.12); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |

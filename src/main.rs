@@ -4033,11 +4033,19 @@ impl App for Navegador {
             top += self.barra_favoritos(ui, top);
             top += self.barra_achar(ui, top);
         }
-        // Sem o puxador do kit no canto (ele ficava por cima da página): a janela se
-        // redimensiona pelas bordas. No GTK, pela margem invisível do GTK; no WPE (o backend
-        // Wayland do glove-ui), pela faixa de 5 pontos dentro das bordas que o glove-ui dá às
-        // janelas com moldura própria. Depois dos botões da janela (o zoom continua ligado).
+        // O puxador de redimensionar no canto de baixo à direita, como nos outros apps do
+        // Glove: no WPE (o backend Wayland do glove-ui), ele fica por cima da página, e o
+        // clique nele não vai para ela (`entrada::no_puxador`); em tela cheia, não. No GTK, a
+        // página é um widget do GTK por cima do desenho do kit, que cobriria o puxador: lá a
+        // janela se redimensiona pela margem invisível do GTK. No WPE as bordas também
+        // redimensionam, pela faixa de 5 pontos que o glove-ui dá às janelas com moldura
+        // própria. Depois dos botões da janela (o zoom continua ligado).
+        #[cfg(not(feature = "motor-wpe"))]
         ui.hide_resize_grip();
+        #[cfg(feature = "motor-wpe")]
+        if cheia || ui.is_fullscreen() {
+            ui.hide_resize_grip();
+        }
         let aviso = self.aviso.as_ref().map(|(_, t)| t.elapsed()).filter(|d| *d < Duration::from_secs(5));
         if let Some(d) = aviso {
             // O aviso some sozinho.

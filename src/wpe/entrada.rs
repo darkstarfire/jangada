@@ -70,6 +70,17 @@ fn modificador_do_botao(b: u32) -> Modifiers {
 /// eixo do mesmo jeito, `WPEWaylandSeat.cpp`).
 const SINAL_ROLAGEM: f64 = -1.0;
 
+/// O lado do puxador de redimensionar do glove-ui, no canto de baixo à direita da janela
+/// (`Ui::resize_grip`: 15 pontos).
+const PUXADOR: f32 = 15.0;
+
+/// O mouse está no puxador de redimensionar (`janela`: o tamanho da janela, em pontos)? Ele
+/// fica por cima da página, e o clique nele é do glove-ui (redimensiona), não da página. Em
+/// tela cheia não há puxador.
+fn no_puxador(mouse: (f32, f32), janela: (f32, f32), cheia: bool) -> bool {
+    !cheia && mouse.0 >= janela.0 - PUXADOR && mouse.1 >= janela.1 - PUXADOR
+}
+
 /// O ponto do mouse na página: coordenadas da janela (pontos) menos a origem da área. A
 /// `WPEView` está em pontos (a escala da tela vai pelo `WPEToplevel`), como os eventos
 /// da plataforma Wayland do WPE, que usam as coordenadas da superfície.
@@ -118,7 +129,7 @@ impl Entrada {
         let (mouse_view, area) = self.alvo_do_mouse(view, area, t, teclas);
         let view = &mouse_view;
         let (mx, my) = ui.pointer();
-        let dentro = ui.pointer_inside() && area.contains((mx, my));
+        let dentro = ui.pointer_inside() && area.contains((mx, my)) && !no_puxador((mx, my), (ui.c.w, ui.c.h), ui.is_fullscreen());
         // Com um botão segurado, o mouse continua com a página mesmo fora da área (arrastar
         // para selecionar, uma barra de rolagem, um mapa).
         let segurando = !self.botoes.is_empty();
@@ -380,6 +391,20 @@ fn keysym_do_caractere(c: char) -> u32 {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn o_canto_do_puxador_nao_e_da_pagina() {
+        let janela = (1100.0, 760.0);
+        // O puxador: os 15 pontos do canto de baixo à direita.
+        assert!(no_puxador((1099.0, 759.0), janela, false));
+        assert!(no_puxador((1085.0, 745.0), janela, false));
+        // Fora dele, a página.
+        assert!(!no_puxador((1084.0, 759.0), janela, false));
+        assert!(!no_puxador((1099.0, 744.0), janela, false));
+        assert!(!no_puxador((500.0, 400.0), janela, false));
+        // Em tela cheia não há puxador: o canto é da página (o vídeo).
+        assert!(!no_puxador((1099.0, 759.0), janela, true));
+    }
 
     #[test]
     fn ponto_em_pontos_sem_escala() {

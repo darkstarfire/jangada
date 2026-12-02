@@ -665,12 +665,13 @@ impl Gpu {
                 if depurar() {
                     let planos: Vec<String> = (0..buffer.n_planes()).map(|i| format!("{}+{}/{}", i, buffer.offset(i), buffer.stride(i))).collect();
                     eprintln!(
-                        "jangada: buffer DMA-BUF novo {}x{} {} {} planos [{}]",
+                        "jangada: buffer DMA-BUF novo {}x{} {} {} planos [{}] ({} da página vivos)",
                         b.width(),
                         b.height(),
                         nome_formato(buffer.format()),
                         nome_modificador(buffer.modifier()),
-                        planos.join(" ")
+                        planos.join(" "),
+                        p.buffers.len() + 1
                     );
                 }
                 let params = dmabuf.create_params(&qh, (id, chave));
