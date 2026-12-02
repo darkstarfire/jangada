@@ -1100,7 +1100,9 @@ o `5e0c2b5`, ainda com o e-mail privado do GitHub (autor e committer). Mudanças
 **Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 35, WPE 72,
 glove-ui 18; clippy 51/44, sem piora.
 
-O próximo PR para o Fabio passa a ser o `5e0c2b5`, sobre o `main` atual dele (`ce4a1c6`).
+**O PR:** `fabioaacarneiro/glove-ui#4`, aberto em 2/12 com o `5e0c2b5` sobre o `ce4a1c6`.
+Está em inglês, com a assinatura disfarçada e o commit no e-mail privado do GitHub. O GitHub
+o dá como mesclável. O clippy do glove-ui fica em 35 avisos, igual ao `main`.
 
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
@@ -1126,9 +1128,8 @@ O próximo PR para o Fabio passa a ser o `5e0c2b5`, sobre o `main` atual dele (`
    de mais de 60 Hz (a troca de abas, 7.9, já foi conferida no Glove em 2/12, 7.13); a sincronização explícita quando o Glove tiver o protocolo.
 4. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
    leitura do buffer pela GPU (EGL) no lugar do `gbm_bo_map`.
-5. O PR da faixa de redimensionar (`5e0c2b5`, antes `f58cfbf`) para o
-   `fabioaacarneiro/glove-ui`; depois de mesclado, o `.gitmodules` de volta ao `main` dele
-   (7.14, 7.17).
+5. O PR da faixa de redimensionar (`fabioaacarneiro/glove-ui#4`, o `5e0c2b5`) está aberto.
+   Depois de mesclado, o `.gitmodules` volta ao `main` do Fabio (7.14, 7.17).
 6. Os pacotes com o motor WPE (7.11):
    - a compilação inteira do motor WPE, pelo job manual `slackware` do `wpe.yml` (aqui só
      foi até o CMake);
@@ -1140,10 +1141,10 @@ O próximo PR para o Fabio passa a ser o `5e0c2b5`, sobre o `main` atual dele (`
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 51 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 52 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.104, 7.17) |
-| glove-ui `jangada/redimensionar` (no fork, **o submódulo**) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), à espera do PR. Antes era o `f58cfbf`, sobre o `ec037d4` |
+| glove-ui `jangada/redimensionar` (no fork, **o submódulo**) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), no PR #4. Antes era o `f58cfbf`, sobre o `ec037d4` |
 | glove-ui `main` do `fabioaacarneiro/glove-ui` | `ce4a1c6` (0.2.104, 7.17). Antes, `ec037d4`, o merge do PR #3: o 0.2.101 com os 6 commits do porte em inglês (`aab194a` a `07e70c8`) |
 | glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `0caa427`, o que o submódulo apontava até 2/12: 6 commits rebaseados sobre o 0.2.101 do upstream (7.13). `2b2a99b` (`Ui::wayland()`, `App::events_dispatched`), `26ecd8c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `43e9466` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `f47b5dd` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `1087acf` (`glove_menu_socket()`), `0caa427` (`Ui::screen()`). Os de antes do rebase (`6608a3a` a `118f92f`, sobre o 0.2.84), para que os commits antigos da Jangada achem o submódulo, ficam na tag `jangada-wpe-sobre-0.2.84` do fork |
 
@@ -1195,7 +1196,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `7daf4e6` | O redimensionamento da janela no WPE: o submódulo na faixa de redimensionar do glove-ui (`f58cfbf`), os testes na sessão do Glove (7.14) |
 | `3a74de1` | O redimensionamento sem o efeito elástico: o quadro no tamanho dele e o fundo no que ele não cobre (7.15) |
 | `33786a1` | A alça de redimensionar do canto no WPE; o vídeo preto e o arrasto pouco suave medidos (7.16) |
-| `a06251d` e o seguinte | O glove-ui no 0.2.104 do Fabio, com a faixa de redimensionar rebaseada (`5e0c2b5`, 7.17), e o `Cargo.lock` dele |
+| `a06251d`, `ab404ad` | O glove-ui no 0.2.104 do Fabio, com a faixa de redimensionar rebaseada (`5e0c2b5`, 7.17), e o `Cargo.lock` dele |
+| (o seguinte) | O PR da faixa de redimensionar aberto no repositório do Fabio (`fabioaacarneiro/glove-ui#4`, 7.17) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1375,7 +1377,7 @@ Legenda:
 | Workflows do GitHub | **Pronto** | `wpe.yml`: compilar, testar e o clippy no Arch; a WPE Platform nas distribuições; o pacote do Slackware à mão. Verde no GitHub (run 46747703141). Clippy do WPE: 44 avisos, nenhum nos arquivos do porte (7.12) |
 | WPE das distribuições | **Conferido** | Com a WPE Platform: Arch (2.54.3) e Debian sid (2.54.4). Sem: Debian trixie (2.48.3), Ubuntu 26.04 e Fedora 44 (sem pacote) |
 | `bwrap` do WPE do sistema | **Pronto** | Recompilado com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap` e instalado em 1º/12: a biblioteca grava `/usr/bin/bwrap` e não depende mais do `/usr/local/bin/bwrap` (que ainda existe e pode sair). O pacote Slackware da Jangada desliga o sandbox, então não precisa |
-| Submódulo no GitHub | **Parcial** | O PR #3 foi mesclado (7.13), mas a faixa de redimensionar (`5e0c2b5`, sobre o 0.2.104) ainda só está no fork: o submódulo aponta para a branch `jangada/redimensionar` do `darkstarfire/glove-ui` até o PR dela ser mesclado (7.14) |
+| Submódulo no GitHub | **Parcial** | O PR #3 foi mesclado (7.13), mas a faixa de redimensionar (`5e0c2b5`, sobre o 0.2.104) ainda só está no fork: o submódulo aponta para a branch `jangada/redimensionar` do `darkstarfire/glove-ui` até o PR dela (#4, aberto em 2/12) ser mesclado (7.14, 7.17) |
 
 ## 5. O plano das fases
 
