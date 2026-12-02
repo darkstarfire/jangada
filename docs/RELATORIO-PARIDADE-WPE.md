@@ -21,7 +21,8 @@ O resumo:
   de outro site, o PDF de página longa e o recuo do buffer recusado.
 - **O ritmo dos quadros** segue o compositor (`WPEScreenSyncObserver`, 7.8), e não mais o
   temporizador fixo de 60 Hz do WebKit: sem tela, a 144 Hz, 149 quadros/s contra 60.
-- **Trocar de aba** mostra a aba na hora, sem a página transparente (7.9, sem tela).
+- **Trocar de aba** mostra a aba na hora, sem a página transparente (7.9). Conferido no
+  Glove de verdade em 2/12, com o glove-ui 0.2.101 e a janela pintada pela placa (7.13).
 - **CI do motor WPE:** `.github/workflows/wpe.yml` compila, testa e confere a WPE Platform
   nas distribuições; o pacote do Slackware com o motor WPE foi conferido aqui (7.11).
 - **Auditoria do código do porte** (7.12): quatro defeitos corrigidos, cada um com teste:
@@ -824,8 +825,11 @@ commits antigos da Jangada acharem o submódulo. O `Cargo.lock` da Jangada ganho
   - `GLOVE_NO_GPU_WINDOW=1` (a janela pela CPU);
   - `JANGADA_WPE_SHM=1` (a página pela CPU).
 
-**Falta:** conferir no Glove de verdade, com a tela acesa, a janela pela placa junto com
-as subsuperfícies das páginas (a troca de abas e a janelinha). A Jangada não usa as
+**No Glove de verdade** (2/12, tela acesa, com este glove-ui): a Jangada abriu e a
+troca entre as abas funcionou sem problema aparente, com a janela pintada pela placa por
+cima das subsuperfícies das páginas. Conferido pela pessoa que usa, a olho.
+
+**Falta:** a janelinha das extensões no Glove com este glove-ui. A Jangada não usa as
 camadas de rolagem do kit sobre a área da página, mas as subsuperfícies dos blocos e as
 das páginas ficam todas embaixo da janela.
 
@@ -840,11 +844,12 @@ das páginas ficam todas embaixo da janela.
    a janelinha e os cliques no player, sem tela (7.2).
 2. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
-3. O ritmo dos quadros (7.8) e a troca de abas (7.9) conferidos no Glove de verdade com a
-   tela acesa, e o ritmo numa tela de mais de 60 Hz; a sincronização explícita quando o Glove tiver o protocolo.
+3. O ritmo dos quadros (7.8) conferido no Glove de verdade com a tela acesa, e numa tela
+   de mais de 60 Hz (a troca de abas, 7.9, já foi conferida no Glove em 2/12, 7.13); a sincronização explícita quando o Glove tiver o protocolo.
 4. O PR do glove-ui (`jangada/wpe-dmabuf`, já sobre o 0.2.101) para o repositório de
-   origem, ou o fork como endereço oficial do submódulo; e a janela pintada pela placa (o
-   glove-ui 0.2.93+) conferida no Glove com a tela acesa (7.13).
+   origem, ou o fork como endereço oficial do submódulo; e a janelinha das extensões
+   conferida no Glove com a janela pintada pela placa (o glove-ui 0.2.93+; a troca de abas
+   já foi, 7.13).
 5. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
    leitura do buffer pela GPU (EGL) no lugar do `gbm_bo_map`.
 6. Os pacotes com o motor WPE (7.11):
@@ -858,7 +863,7 @@ das páginas ficam todas embaixo da janela.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 39 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 40 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `94d5a6f`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.101) |
 | glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `0caa427`, o que o submódulo aponta: 6 commits rebaseados sobre o 0.2.101 do upstream (7.13). `2b2a99b` (`Ui::wayland()`, `App::events_dispatched`), `26ecd8c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `43e9466` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `f47b5dd` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `1087acf` (`glove_menu_socket()`), `0caa427` (`Ui::screen()`). Os de antes do rebase (`6608a3a` a `118f92f`, sobre o 0.2.84), para que os commits antigos da Jangada achem o submódulo, ficam na tag `jangada-wpe-sobre-0.2.84` do fork |
@@ -901,7 +906,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `9f5a25b`, `2f1dd49` | O empacotamento e o CI do motor WPE (`wpe.yml`) e a correção do clang (7.11) |
 | `4a76790` | Os resultados do CI do motor WPE nas distribuições (7.11) |
 | `8c96bd4` | A auditoria do código do porte: o mouse entre a aba e a janelinha, o retido com prazo, o `wl_buffer` da aba fechada, a volta do relógio do compositor e o clippy (7.12) |
-| (o seguinte) | O glove-ui sincronizado com o upstream (0.2.101) e o submódulo em `0caa427` (7.13) |
+| `8fe433d` | O glove-ui sincronizado com o upstream (0.2.101) e o submódulo em `0caa427` (7.13) |
+| (o seguinte) | A troca de abas conferida no Glove de verdade com o glove-ui 0.2.101 (7.13) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -997,7 +1003,7 @@ Legenda:
 | Carregar, voltar, avançar, recarregar, parar | **Pronto** | `motor.rs`, comum aos dois motores |
 | Recarregar sem cache (Ctrl+Shift+R) | **Feito** | `main.rs`, o mesmo atalho do GTK |
 | Barra: sugestões, favoritos, histórico, buscas recentes, buscador | **Feito** | `main.rs` é o mesmo nos dois motores |
-| Várias abas (Ctrl+T/W/Tab, fixar, reabrir, ordem, faixa) | **Feito** | Uma subsuperfície por aba; as de trás desmapeadas, guardando o último quadro embaixo da escolhida, e a escolhida em cima: a aba que volta aparece na hora, sem o furo transparente (7.9; conferido sem tela). O primeiro quadro retido entra em 150 ms mesmo com a Jangada parada (7.12) |
+| Várias abas (Ctrl+T/W/Tab, fixar, reabrir, ordem, faixa) | **Pronto** | Uma subsuperfície por aba; as de trás desmapeadas, guardando o último quadro embaixo da escolhida, e a escolhida em cima: a aba que volta aparece na hora, sem o furo transparente (7.9; conferido sem tela, e no Glove de verdade em 2/12 com o glove-ui 0.2.101, 7.13). O primeiro quadro retido entra em 150 ms mesmo com a Jangada parada (7.12) |
 | Janela privada (Ctrl+Shift+N) | **Feito** | Processo à parte com `--private`, como no GTK. Conferido abrindo `--private https://example.com` pela GPU |
 | Título e progresso | **Feito** | `main.rs` |
 | Favicon | **Feito** | Pelo `page-icons` (`motor_wpe::ligar_icone`); o WPE não tem `favicon` na `WebView` |
