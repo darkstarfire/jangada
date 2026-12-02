@@ -156,9 +156,11 @@ ninja -C build -j4          # NUMJOBS, padrão -j4
 
 - **Rust 1.89 ou mais novo**, edição 2024. O `rust-version` está no `Cargo.toml`; o do
   glove-ui pede 1.86. Testado com o rustc 1.100.1.
-- **O submódulo `ui/`**: o glove-ui do fork `darkstarfire/glove-ui`, branch
-  `jangada/wpe-dmabuf` (`.gitmodules`). Clone com `--recurse-submodules`, ou rode
-  `git submodule update --init --recursive`. O `preparar.sh` faz isso sozinho se faltar o
+- **O submódulo `ui/`**: o glove-ui do `fabioaacarneiro/glove-ui`, branch `main`
+  (`.gitmodules`), que tem tudo o que o porte pede desde o PR #3. Clone com
+  `--recurse-submodules`, ou rode `git submodule update --init --recursive`. Num clone
+  anterior, que apontava para o fork `darkstarfire/glove-ui`, rode antes
+  `git submodule sync`. O `preparar.sh` faz isso sozinho se faltar o
   `ui/Cargo.toml`.
 - **A feature `motor-wpe`**, sempre com `--no-default-features`: o padrão é a `motor-gtk`,
   e as duas não convivem (o `main.rs` para com `compile_error!` com as duas ou com
