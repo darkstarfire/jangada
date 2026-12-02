@@ -837,7 +837,19 @@ com o botão apertado na janelinha e o mouse levado até a aba, a seleção cont
 janelinha, vai até a borda dela sem passar para a aba, e para quando o botão é solto em
 cima da aba. Antes, o soltar ia para a outra página, e a seleção seguia o mouse solto.
 
-Com este glove-ui, nada mais da janela pela placa falta conferir no Glove. A Jangada não usa as
+Com este glove-ui, nada mais da janela pela placa falta conferir no Glove.
+
+**O PR para o Fabio:** https://github.com/fabioaacarneiro/glove-ui/pull/3, aberto em 2/12.
+- **Branch:** `jangada/wpe-port` do fork (`f135309`). Tem os mesmos 6 commits, com
+  comentários, nomes internos e mensagens em inglês, como o Fabio escreve desde o 0.2.100.
+- **Conteúdo:** o código e as APIs públicas são os mesmos da `jangada/wpe-dmabuf`, que o
+  submódulo continua usando.
+- **Conferido:** cada commit compila sozinho; os 16 testes passam; o clippy é igual ao do
+  `main` (35).
+- **Descrição:** abre dizendo que as mudanças são necessárias para o porte da Jangada para
+  o WPE.
+- **Depois da mesclagem:** o submódulo passa para o `main` do Fabio, e a
+  `jangada/wpe-dmabuf` deixa de ser necessária. A Jangada não usa as
 camadas de rolagem do kit sobre a área da página, mas as subsuperfícies dos blocos e as
 das páginas ficam todas embaixo da janela.
 
@@ -854,8 +866,9 @@ das páginas ficam todas embaixo da janela.
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
 3. O ritmo dos quadros (7.8) conferido no Glove de verdade com a tela acesa, e numa tela
    de mais de 60 Hz (a troca de abas, 7.9, já foi conferida no Glove em 2/12, 7.13); a sincronização explícita quando o Glove tiver o protocolo.
-4. O PR do glove-ui (`jangada/wpe-dmabuf`, já sobre o 0.2.101) para o repositório de
-   origem, ou o fork como endereço oficial do submódulo. (A janela pintada pela placa, o
+4. O PR do glove-ui está aberto no repositório do Fabio
+   (`fabioaacarneiro/glove-ui#3`, 7.13). Falta ele mesclar, e então o submódulo passar
+   para o `main` dele. (A janela pintada pela placa, o
    glove-ui 0.2.93+, já foi conferida no Glove com as abas, o painel e a janelinha das
    extensões, 7.13.)
 5. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
@@ -871,7 +884,7 @@ das páginas ficam todas embaixo da janela.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 43 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 44 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `94d5a6f`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.101) |
 | glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `0caa427`, o que o submódulo aponta: 6 commits rebaseados sobre o 0.2.101 do upstream (7.13). `2b2a99b` (`Ui::wayland()`, `App::events_dispatched`), `26ecd8c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `43e9466` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `f47b5dd` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `1087acf` (`glove_menu_socket()`), `0caa427` (`Ui::screen()`). Os de antes do rebase (`6608a3a` a `118f92f`, sobre o 0.2.84), para que os commits antigos da Jangada achem o submódulo, ficam na tag `jangada-wpe-sobre-0.2.84` do fork |
@@ -918,7 +931,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `3ee5f06` | A troca de abas conferida no Glove de verdade com o glove-ui 0.2.101 (7.13) |
 | `5739977` | O painel das extensões conferido no Glove com o glove-ui 0.2.101 (7.13) |
 | `fe969fb` | A janelinha das extensões conferida no Glove com o glove-ui 0.2.101 (7.13) |
-| (o seguinte) | O arrastar entre a janelinha e a aba conferido no Glove (7.12, 7.13) |
+| `db3fe5b` | O arrastar entre a janelinha e a aba conferido no Glove (7.12, 7.13) |
+| (o seguinte) | O PR do glove-ui aberto no repositório do Fabio (`fabioaacarneiro/glove-ui#3`, 7.13) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1098,7 +1112,7 @@ Legenda:
 | Workflows do GitHub | **Pronto** | `wpe.yml`: compilar, testar e o clippy no Arch; a WPE Platform nas distribuições; o pacote do Slackware à mão. Verde no GitHub (run 46747703141). Clippy do WPE: 44 avisos, nenhum nos arquivos do porte (7.12) |
 | WPE das distribuições | **Conferido** | Com a WPE Platform: Arch (2.54.3) e Debian sid (2.54.4). Sem: Debian trixie (2.48.3), Ubuntu 26.04 e Fedora 44 (sem pacote) |
 | `bwrap` do WPE do sistema | **Pronto** | Recompilado com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap` e instalado em 1º/12: a biblioteca grava `/usr/bin/bwrap` e não depende mais do `/usr/local/bin/bwrap` (que ainda existe e pode sair). O pacote Slackware da Jangada desliga o sandbox, então não precisa |
-| Submódulo no GitHub | **Parcial** | Aponta para o fork `darkstarfire/glove-ui`, sincronizado com o upstream no 0.2.101 (7.13); falta o PR para `fabioaacarneiro/glove-ui` ou decidir pelo fork |
+| Submódulo no GitHub | **Parcial** | Aponta para o fork `darkstarfire/glove-ui`, sincronizado com o upstream no 0.2.101 (7.13); o PR para `fabioaacarneiro/glove-ui` está aberto (#3), esperando a mesclagem |
 
 ## 5. O plano das fases
 
