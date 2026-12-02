@@ -1,7 +1,7 @@
 # Jangada → WPE WebKit: progresso e lacunas para a paridade
 
-Relatório da branch `jangada-WPEWebKit` (antes `port/wpe-webkit-glove-ui-fork`), atualizado em 1º de dezembro de 2026
-depois das fases 0 a 6 e dos testes com a tela (7.1 a 7.6). Complementa o
+Relatório da branch `jangada-WPEWebKit` (antes `port/wpe-webkit-glove-ui-fork`), atualizado em 2 de dezembro de 2026
+depois das fases 0 a 6, dos testes com a tela (7.1 a 7.6) e da auditoria do código (7.12). Complementa o
 `docs/PORTE-WPE.md`. A auditoria original (antes das fases) está no histórico do Git, no
 commit `0dc52f1`. Para compilar e rodar o porte (o WPE WebKit, as dependências, os
 comandos, as variáveis de ambiente e as armadilhas): `docs/COMPILAR-WPE.md`.
@@ -23,6 +23,13 @@ O resumo:
 - **Trocar de aba** mostra a aba na hora, sem a página transparente (7.9, sem tela).
 - **CI do motor WPE:** `.github/workflows/wpe.yml` compila, testa e confere a WPE Platform
   nas distribuições; o pacote do Slackware com o motor WPE foi conferido aqui (7.11).
+- **Auditoria do código do porte** (7.12): quatro defeitos corrigidos, cada um com teste:
+  - o mouse entre a aba e a janelinha (a saída e o soltar);
+  - o primeiro quadro retido sem prazo no laço da GLib;
+  - o `wl_buffer` de uma aba fechada;
+  - o ritmo depois da volta do relógio do compositor.
+
+  O clippy do WPE caiu de 58 para 44 avisos, nenhum nos arquivos do porte.
 - **Falta:** conferir com a mão o resto da entrada (teclas e acentos, colar, `<select>`,
   enviar arquivo, tela cheia, Ctrl+clique, arrastar, redimensionar), medir vídeo 1080p e
   WebRTC com a tela, conferir o ritmo novo no Glove com a tela acesa, e os bloqueios externos (IME e sincronização explícita no Glove, o
@@ -666,6 +673,102 @@ sid). Nas outras distribuições, o motor teria de ir junto, como no Slackware.
 
 O job `slackware` (o motor WPE compilado inteiro) não rodou: ele é só à mão.
 
+### 7.12 A auditoria do código do porte (2 de dezembro)
+Lidos de ponta a ponta `src/wpe/` (plataforma, ritmo, gpu, entrada, pdf), `src/motor_wpe.rs`,
+as partes do motor WPE em `src/main.rs` e `src/motor.rs`, as subclasses de cada vfunc no
+crate `wpe-platform` 2.54.3 (quem fica com a referência de cada objeto) e os 6 commits do
+glove-ui sobre o 0.2.84.
+
+**Corrigido** (cada um com teste):
+- **O mouse entre a aba e a janelinha** (`entrada.rs`, `Entrada::alvo_do_mouse`): a
+  `Entrada` é uma só para as duas páginas, e o mouse passava de uma para a outra sem a
+  primeira saber:
+  - ela nunca recebia o `PointerLeave`, e o `:hover` dela ficava preso;
+  - com o botão apertado na aba e solto em cima da janelinha, o soltar ia para a
+    janelinha, e a aba seguia selecionando com o mouse solto.
+
+  Agora a página em que o botão desceu fica com o mouse até soltá-lo (a captura implícita
+  do Wayland). A que o mouse deixa recebe a saída e o fim da rolagem do touchpad, e a
+  página fechada com um botão segurado não deixa o botão preso. O teclado segue a página
+  que a janela escolhe. Teste: `o_mouse_passa_da_aba_para_a_janelinha`, com duas
+  `GloveView` de verdade anotando os eventos que recebem.
+- **O primeiro quadro retido sem prazo** (`gpu.rs`, `Gpu::armar_vencimento`): os 150 ms
+  da 7.9 só eram conferidos quando algo acordava a Jangada. Com o laço da GLib não há
+  batida, então uma página que manda um quadro só ficava com a cor de fundo no lugar dela
+  até o mouse mexer. Agora um temporizador da GLib, armado no prazo do retido mais
+  antigo, o põe na tela. Ele acorda o `poll` em andamento, porque o `created` do buffer
+  chega fora do despacho da GLib. Teste: `o_retido_tem_prazo_para_entrar`.
+- **O `wl_buffer` de uma aba fechada** (`gpu.rs`, o `created` do
+  `zwp_linux_buffer_params_v1`): fechar a aba enquanto o compositor criava o buffer
+  deixava o `wl_buffer` vivo, com a memória da GPU dele no compositor, até a Jangada
+  fechar. Agora ele é destruído. Teste: `o_buffer_criado_para_uma_aba_fechada_sai`.
+- **A fase do ritmo quando o relógio do compositor dá a volta** (`ritmo.rs`,
+  `fase_do_quadro`): os milissegundos do `frame` têm 32 bits e, no wlroots, contam desde
+  que a máquina ligou, então dão a volta em 49,7 dias. Depois da volta, o deslocamento
+  velho (o menor visto) ficava para sempre, e a fase caía 49 dias atrás: os tiques
+  perdiam a grade do compositor até a Jangada fechar. Agora um salto de mais de 1 s
+  recomeça o deslocamento; um `frame` só atrasado não recomeça nada. Teste:
+  `o_relogio_do_compositor_da_a_volta`.
+- **O clippy nos arquivos do porte:** os 14 avisos de `motor_wpe.rs`, `gpu.rs` e
+  `plataforma.rs` saíram:
+  - `if` aninhados;
+  - `chunks_exact` de tamanho fixo virou `as_chunks`, que pede o Rust 1.88, e o
+    `rust-version` já é 1.89;
+  - tipos longos ganharam nome.
+
+  O WPE caiu de 58 para 44 avisos. Os que sobram estão no código comum aos dois motores
+  (`main.rs`, `motor.rs`, `ponte.rs` e outros), deixado como está para não mexer no GTK
+  nesta auditoria.
+
+**Conferido e sem problema:**
+- **Referências e objetos:**
+  - `create_view` e `create_input_method_context`: o crate empresta o ponteiro
+    (`to_glib_none`), e o `Box` vazado é a referência que o C recebe, uma por página;
+  - `get_drm_device`, `get_clipboard`, `get_screen` e `get_sync_observer` devolvem
+    ponteiros emprestados de objetos que a display e a tela guardam;
+  - `get_preferred_buffer_formats` da display entrega a posse; o da janela empresta os
+    que a display guarda.
+- **Descritores:**
+  - a cerca do motor é fechada (`OwnedFd`);
+  - os planos do DMA-BUF vão emprestados (o Wayland duplica);
+  - a tabela de formatos do feedback é lida com `pread` e fechada;
+  - a conexão da negociação fecha ao sair de `negociar`;
+  - o pipe do `LacoGlib` tem `O_CLOEXEC`, e cada pedido de `poll` tem uma resposta só.
+- **A thread `jangada-ritmo`:** o `dispose` do observador acorda e espera a thread antes
+  de o objeto sumir, e o `stop` a deixa dormindo sem tiques. O WebKit solta o observador
+  na thread principal, nunca dentro do `sync`, então o `join` não espera a si mesmo.
+- **Reentrada:**
+  - o que o motor faz em resposta (`buffer_rendered`, `buffer_released`, o quadro pela
+    CPU) roda fora dos `RefCell` da `Gpu` (`Acao`, `fazer_depois`);
+  - os eventos do Wayland só anotam;
+  - o despacho e os retidos usam `try_borrow_mut`.
+- **A troca de abas:**
+  - a aba de trás guarda o quadro só na mesma área;
+  - o retido volta ao motor quando a aba sai da tela;
+  - cada `wl_buffer` mostrado tem um `release`, e só o último quadro é avisado como
+    mostrado;
+  - sem GPU, o último quadro de cada aba fica guardado, e o de uma aba fechada sai.
+- **O glove-ui:**
+  - as teclas cruas ficam até o quadro que chama o app, também no redesenho parcial e no
+    `draw_noted`, e só então são limpas;
+  - as telas da janela saem quando o compositor as tira;
+  - as subsuperfícies das páginas estão na fila da Jangada, não na do kit.
+- **As variáveis:**
+  - `JANGADA_NO_GPU` e a placa desligada nas Preferências levam ao SHM;
+  - `JANGADA_CPU_PAINT` e o `LD_LIBRARY_PATH` são decididos no começo do `main`, antes de
+    qualquer thread;
+  - `GLOVE_MENU_SOCKET` vazio cai no socket ao lado do `WAYLAND_DISPLAY`.
+- **O processo da página que cai:** os dois motores mostram a mesma página de erro
+  (`web-process-terminated` em `motor.rs`).
+
+**Observado, sem mudar:**
+- **A memória do SHM:** sem GPU, cada aba guarda um quadro inteiro da janela (uns 3 MB a
+  1100×700). Isso é o preço de a aba voltar na hora.
+- **O ritmo dos quadros** é global (`PERIODO_NS`, `FASE_NS`): vale uma janela por
+  processo, como hoje.
+
+**Testes:** 68 no WPE (eram 64), 35 no GTK, 15 no glove-ui. Sem avisos nos quatro builds.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão Wayland com a tela acesa, o que ainda não foi conferido com a mão: teclas e
    acentos, colar, `<select>`, enviar arquivo, tela cheia, e o que a 7.1 corrigiu sem tela
@@ -694,7 +797,7 @@ O job `slackware` (o motor WPE compilado inteiro) não rodou: ele é só à mão
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 30 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 38 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `118f92f`, o que o submódulo aponta: 6 commits sobre o 0.2.84. `6608a3a` (`Ui::wayland()`, `App::events_dispatched`), `356976c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `5f36a20` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `625098c` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `da7bcde` (`glove_menu_socket()`), `118f92f` (`Ui::screen()`) |
 
@@ -734,17 +837,18 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `726af1d` | A página transparente ao trocar de aba (7.9) |
 | `711d6af` | O guia de compilação e execução do porte (`docs/COMPILAR-WPE.md`, 7.10) |
 | `9f5a25b`, `2f1dd49` | O empacotamento e o CI do motor WPE (`wpe.yml`) e a correção do clang (7.11) |
-| (o seguinte) | Os resultados do CI do motor WPE nas distribuições (7.11) |
+| `4a76790` | Os resultados do CI do motor WPE nas distribuições (7.11) |
+| (o seguinte) | A auditoria do código do porte: o mouse entre a aba e a janelinha, o retido com prazo, o `wl_buffer` da aba fechada, a volta do relógio do compositor e o clippy (7.12) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
 ## 2. O que já está feito
 
-**Build e testes** (conferidos de novo em 1º de dezembro de 2026)
-- Padrão (WebKitGTK, `cargo test`): sem avisos, 34 testes passando.
-- WPE (`cargo test --no-default-features --features motor-wpe`): sem avisos, 48 testes
-  passando.
-- glove-ui (`cargo test -p glove-ui` no `ui/`): 13 testes passando. O `cargo test` do
+**Build e testes** (conferidos de novo em 2 de dezembro de 2026, na auditoria, 7.12)
+- Padrão (WebKitGTK, `cargo test`): sem avisos, 35 testes passando; clippy com 51 avisos.
+- WPE (`cargo test --no-default-features --features motor-wpe`): sem avisos, 68 testes
+  passando; clippy com 44 avisos, nenhum em `src/wpe/` nem no `motor_wpe.rs`.
+- glove-ui (`cargo test -p glove-ui` no `ui/`): 15 testes passando; clippy com 31 avisos. O `cargo test` do
   workspace `ui/` inteiro tem uma falha que não é do porte: o `glove-i18n` acha 3 textos
   sem tradução em inglês ("Desligado", "Ligado", "Não perturbe"), vindos do upstream
   desde a 0.2.34 (`a95c143`).
@@ -752,10 +856,10 @@ A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 - Release do WPE (`--release --target-dir target/wpe`): 9 min 39 s, binário de 21 MB.
 
 **Um motor só no código** (`src/motor.rs`, `src/motor_wpe.rs`, `src/wpe/`)
-- `src/motor.rs` (1960 linhas) é **genérico**: `wk` é `webkit6` ou `wpe_webkit`, as duas
+- `src/motor.rs` (1976 linhas) é **genérico**: `wk` é `webkit6` ou `wpe_webkit`, as duas
   crates têm a mesma API, e o que é só do GTK fica em `cfg(feature = "motor-gtk")`.
   `webkit6` só aparece nele e no `motor_comum.rs`.
-- `src/motor_wpe.rs` (751 linhas) tem só o que é da plataforma do WPE: a página na
+- `src/motor_wpe.rs` (1024 linhas) tem só o que é da plataforma do WPE: a página na
   janela (`Lugar`), entrada, área de transferência, `<select>`, escolher arquivo, ícone,
   cor de fundo, PDF, inspetor, a GLib no laço (`LacoGlib`).
 - `src/wpe/`: `plataforma.rs` (`GloveDisplay`, `GloveView`, `GloveIme`, `GloveToplevel`),
@@ -829,7 +933,7 @@ Legenda:
 | Carregar, voltar, avançar, recarregar, parar | **Pronto** | `motor.rs`, comum aos dois motores |
 | Recarregar sem cache (Ctrl+Shift+R) | **Feito** | `main.rs`, o mesmo atalho do GTK |
 | Barra: sugestões, favoritos, histórico, buscas recentes, buscador | **Feito** | `main.rs` é o mesmo nos dois motores |
-| Várias abas (Ctrl+T/W/Tab, fixar, reabrir, ordem, faixa) | **Feito** | Uma subsuperfície por aba; as de trás desmapeadas, guardando o último quadro embaixo da escolhida, e a escolhida em cima: a aba que volta aparece na hora, sem o furo transparente (7.9; conferido sem tela) |
+| Várias abas (Ctrl+T/W/Tab, fixar, reabrir, ordem, faixa) | **Feito** | Uma subsuperfície por aba; as de trás desmapeadas, guardando o último quadro embaixo da escolhida, e a escolhida em cima: a aba que volta aparece na hora, sem o furo transparente (7.9; conferido sem tela). O primeiro quadro retido entra em 150 ms mesmo com a Jangada parada (7.12) |
 | Janela privada (Ctrl+Shift+N) | **Feito** | Processo à parte com `--private`, como no GTK. Conferido abrindo `--private https://example.com` pela GPU |
 | Título e progresso | **Feito** | `main.rs` |
 | Favicon | **Feito** | Pelo `page-icons` (`motor_wpe::ligar_icone`); o WPE não tem `favicon` na `WebView` |
@@ -891,7 +995,7 @@ Legenda:
 | Redimensionar | **Parcial** | O quadro antigo aparece esticado até chegar o novo; não testado com a mão |
 | Cursores | **Parcial** | Só "pointer"/"text" → `Hand`/`Text`; o resto vira seta (o glove-ui não tem mais formas) |
 | Teclado | **Feito** | `Ui::raw_keys()`: keydown/keyup com keycode XKB, repetição, teclas mortas ("´" + "a" = "á"); atalhos da Jangada não chegam à página. A tecla solta leva o keysym com que desceu, e as apertadas sobem quando o teclado sai da página (7.1) |
-| Mouse e rolagem | **Feito** | Os botões pela numeração do WPE (1, 2, 3), e não o código do kernel: sem isso o WebKit não fazia `click` (7.2, conferido sem tela). Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |
+| Mouse e rolagem | **Feito** | Os botões pela numeração do WPE (1, 2, 3), e não o código do kernel: sem isso o WebKit não fazia `click` (7.2, conferido sem tela). Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar), também em cima da janelinha; a página que o mouse deixa (a aba ou a janelinha) recebe a saída (7.12); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |
 | IME (`zwp_text_input_v3`) | **Em aberto** | O Glove não oferece o protocolo; `GloveIme` vazio |
 | Toque | **Em aberto** | O glove-ui não trata `wl_touch` e esta máquina não tem toque |
 | Janela ativa | **Feito** | Segue o foco do compositor (`ACTIVE`) e a tela cheia |
@@ -905,12 +1009,12 @@ Legenda:
 | CPU com a página parada | **Pronto** | 0 tiques em 8 s (a GLib no laço do glove-ui) |
 | CPU em página real | **Parcial** | YouTube sem tela: Jangada 1%. Rolagem rápida nos comentários (7.6): o processo da página com 122–125% de CPU e ~1 GB em release, contra 141–150% e 1,5–1,7 GB no WebKitGTK. 1080p e WebRTC com a tela acesa ainda não medidos |
 | Build release medido | **Pronto** | 9 min 39 s, 21 MB, sem avisos |
-| `WPEScreen` / `WPEScreenSyncObserver` | **Feito** | `src/wpe/ritmo.rs`: o vblank da placa quando o compositor diz o tamanho físico; senão, o ritmo e a fase do compositor (`Ui::screen()` e a hora do `frame`); `JANGADA_WPE_RITMO=temporizador` volta ao de 60 Hz do WebKit. Sem tela: a 144 Hz, 149 quadros/s contra 60 com o temporizador (7.8). Falta conferir no Glove com a tela acesa |
+| `WPEScreen` / `WPEScreenSyncObserver` | **Feito** | `src/wpe/ritmo.rs`: o vblank da placa quando o compositor diz o tamanho físico; senão, o ritmo e a fase do compositor (`Ui::screen()` e a hora do `frame`); `JANGADA_WPE_RITMO=temporizador` volta ao de 60 Hz do WebKit. Sem tela: a 144 Hz, 149 quadros/s contra 60 com o temporizador (7.8). A fase volta à grade depois da volta do relógio do compositor (7.12). Falta conferir no Glove com a tela acesa |
 | Sincronização explícita | **Em aberto** | O Glove não tem `wp_linux_drm_syncobj_v1`; segue a implícita do DMA-BUF |
 | `preparar.sh` e `empacotar-*.sh` | **Pronto** | `JANGADA_MOTOR_TIPO=wpe`; conferidos a árvore e o `Depends` do `.deb` |
 | `ci/motor-slackware.sh` para o WPE | **Parcial** | `wpewebkit-2.54.3` com `-DPORT=WPE`. O CMake conferido até o fim (opções aceitas, WPE Platform, GBM, libdrm). A compilação inteira fica para o job manual do `wpe.yml` (7.11) |
 | Pacote do Slackware com o motor WPE | **Pronto** (com o WPE do sistema) | O `.tgz` conferido sem instalar: o binário do WPE sem GTK, as bibliotecas achadas, `--version` e `--icons` rodando (7.11) |
-| Workflows do GitHub | **Pronto** | `wpe.yml`: compilar, testar e o clippy no Arch; a WPE Platform nas distribuições; o pacote do Slackware à mão. Verde no GitHub (run 46747703141) |
+| Workflows do GitHub | **Pronto** | `wpe.yml`: compilar, testar e o clippy no Arch; a WPE Platform nas distribuições; o pacote do Slackware à mão. Verde no GitHub (run 46747703141). Clippy do WPE: 44 avisos, nenhum nos arquivos do porte (7.12) |
 | WPE das distribuições | **Conferido** | Com a WPE Platform: Arch (2.54.3) e Debian sid (2.54.4). Sem: Debian trixie (2.48.3), Ubuntu 26.04 e Fedora 44 (sem pacote) |
 | `bwrap` do WPE do sistema | **Pronto** | Recompilado com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap` e instalado em 1º/12: a biblioteca grava `/usr/bin/bwrap` e não depende mais do `/usr/local/bin/bwrap` (que ainda existe e pode sair). O pacote Slackware da Jangada desliga o sandbox, então não precisa |
 | Submódulo no GitHub | **Parcial** | Aponta para o fork `darkstarfire/glove-ui`; falta o PR para `fabioaacarneiro/glove-ui` ou decidir pelo fork |

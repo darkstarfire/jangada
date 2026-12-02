@@ -375,13 +375,18 @@ param num `compile_error!` do `main.rs`.
     de uma página que não mudou, e a aba que volta aparece com ele na hora
     (RELATORIO-PARIDADE-WPE.md, 7.9). Com a janela de outro tamanho, a aba de trás sai da
     tela (`esconder`), porque a subsuperfície não é recortada pela janela. O primeiro
-    quadro de uma página (que o motor compõe vazio) fica retido até o segundo. A janelinha
+    quadro de uma página (que o motor compõe vazio) fica retido até o segundo, ou até
+    150 ms: um temporizador da GLib (`Gpu::armar_vencimento`) acorda a Jangada para pô-lo
+    na tela quando a página manda um só. A janelinha
     de extensão é uma página a mais no mesmo esquema (`medir` enquanto ela se mede, fora
     da tela). Sem GPU, o último quadro da CPU de cada aba é desenhado no lugar do buraco.
   - a entrada: o mouse e as teclas da janela vão para a página escolhida (ou para a
     janelinha, com o mouse em cima ou o teclado nela), menos os atalhos da Jangada
     (`main.rs::teclas` usa o `native_key` do GTK); o mouse anota onde está (o menu de
-    contexto abre ali) e o clique fecha a janelinha.
+    contexto abre ali) e o clique fecha a janelinha. A página em que um botão desceu fica
+    com o mouse até ele subir (a captura implícita do Wayland), mesmo que ele passe para a
+    janelinha; a página que o mouse deixa recebe a saída (`PointerLeave`) e o fim da
+    rolagem do touchpad (`Entrada::alvo_do_mouse`, RELATORIO-PARIDADE-WPE.md, 7.12).
   - a área de transferência é a do glove-ui (o WPE não tem uma sem `WPEClipboard`): Ctrl+C
     e Ctrl+X leem a seleção por script e vão para `ui.copy`; Ctrl+V pede
     `ui.request_paste_files` e entrega à página texto (o evento `paste` com

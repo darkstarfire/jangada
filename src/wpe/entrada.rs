@@ -36,11 +36,14 @@ pub struct Entrada {
     botoes: Modifiers,
     /// Um gesto de rolagem do touchpad está em andamento na página.
     rolando: bool,
+    /// A página que recebe o mouse e a área dela (a aba ou a janelinha de extensão): o
+    /// estado acima (`dentro`, `botoes`, `rolando`) é dela.
+    mouse: Option<(WeakRef<View>, Rect)>,
 }
 
 impl Default for Entrada {
     fn default() -> Self {
-        Entrada { engolidas: Vec::new(), apertadas: Vec::new(), pagina_das_teclas: None, inicio: Instant::now(), dentro: false, pos: (-1.0, -1.0), botoes: Modifiers::empty(), rolando: false }
+        Entrada { engolidas: Vec::new(), apertadas: Vec::new(), pagina_das_teclas: None, inicio: Instant::now(), dentro: false, pos: (-1.0, -1.0), botoes: Modifiers::empty(), rolando: false, mouse: None }
     }
 }
 
@@ -109,6 +112,11 @@ impl Entrada {
             self.soltar_teclas(t, teclas);
         }
 
+        // O mouse vai para a página que a janela escolheu (a aba, ou a janelinha com o mouse
+        // em cima), menos com um botão segurado noutra: ela fica com ele até soltá-lo.
+        let teclado_view = view;
+        let (mouse_view, area) = self.alvo_do_mouse(view, area, t, teclas);
+        let view = &mouse_view;
         let (mx, my) = ui.pointer();
         let dentro = ui.pointer_inside() && area.contains((mx, my));
         // Com um botão segurado, o mouse continua com a página mesmo fora da área (arrastar
@@ -183,7 +191,9 @@ impl Entrada {
         }
 
         // As teclas como o teclado as mandou (o backend Wayland do glove-ui): apertar,
-        // repetir e soltar, com o código do teclado.
+        // repetir e soltar, com o código do teclado. Vão para a página que a janela escolheu,
+        // mesmo com o mouse preso noutra.
+        let view = teclado_view;
         if teclado && !ui.raw_keys().is_empty() {
             self.pagina_das_teclas = Some(view.downgrade());
             for k in ui.raw_keys() {
@@ -206,6 +216,42 @@ impl Entrada {
                 self.tecla(view, t, keysym_do_caractere(c), Modifiers::empty());
             }
         }
+    }
+
+    /// A página que recebe o mouse neste quadro e a área dela. `view` e `area`: a que a
+    /// janela escolheu. Antes, o mouse passava de uma página para a outra (da aba para a
+    /// janelinha de extensão) sem a primeira saber: ela não recebia o `PointerLeave` (o
+    /// `:hover` dela ficava preso) e, com o botão apertado nela e solto na janelinha, nem o
+    /// soltar (a seleção seguia o mouse). Agora a página com um botão segurado fica com o
+    /// mouse até soltá-lo (a captura implícita do Wayland), e a que o mouse deixa recebe o
+    /// `PointerLeave` e o fim da rolagem do touchpad.
+    fn alvo_do_mouse(&mut self, view: &View, area: Rect, t: u32, teclas: Modifiers) -> (View, Rect) {
+        let antes = self.mouse.as_ref().map(|(w, a)| (w.upgrade(), *a));
+        match antes {
+            Some((Some(velha), a)) if &velha != view => {
+                if !self.botoes.is_empty() {
+                    return (velha, a);
+                }
+                let (x, y) = na_pagina(self.pos, a);
+                if self.rolando {
+                    velha.event(&Event::scroll_new(&velha, InputSource::Touchpad, t, teclas, 0.0, 0.0, true, true, x, y));
+                    self.rolando = false;
+                }
+                if self.dentro {
+                    velha.event(&Event::pointer_move_new(EventType::PointerLeave, &velha, InputSource::Mouse, t, teclas, x, y, 0.0, 0.0));
+                    self.dentro = false;
+                }
+            }
+            // A página do mouse fechou (com um botão segurado nela, ou rolando).
+            Some((None, _)) => {
+                self.botoes = Modifiers::empty();
+                self.dentro = false;
+                self.rolando = false;
+            }
+            _ => {}
+        }
+        self.mouse = Some((view.downgrade(), area));
+        (view.clone(), area)
     }
 
     /// O menu de contexto abriu (o do Glove, que fica com o mouse): o botão direito é solto
@@ -409,6 +455,55 @@ mod testes {
         e.botoes = modificador_do_botao(BTN_DIREITO) | modificador_do_botao(BTN_ESQUERDO);
         e.esquecer_direito();
         assert_eq!(e.botoes, Modifiers::POINTER_BUTTON1);
+    }
+
+    /// Uma página de teste que anota os eventos que recebe.
+    fn pagina_que_anota(display: &crate::plataforma::GloveDisplay) -> (View, std::rc::Rc<std::cell::RefCell<Vec<EventType>>>) {
+        let v: crate::plataforma::GloveView = glib::Object::builder().property("display", display).build();
+        let v: View = v.upcast();
+        let anotados = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let a = anotados.clone();
+        v.connect_event(move |_, e| {
+            a.borrow_mut().push(e.event_type());
+            true
+        });
+        (v, anotados)
+    }
+
+    #[test]
+    fn o_mouse_passa_da_aba_para_a_janelinha() {
+        let d = crate::plataforma::GloveDisplay::new();
+        let (aba, da_aba) = pagina_que_anota(&d);
+        let (janelinha, da_janelinha) = pagina_que_anota(&d);
+        let r_aba = Rect::new(0.0, 40.0, 1100.0, 700.0);
+        let r_jan = Rect::new(700.0, 60.0, 360.0, 240.0);
+        let mut e = Entrada::default();
+        // O mouse na aba.
+        assert_eq!(e.alvo_do_mouse(&aba, r_aba, 1, Modifiers::empty()), (aba.clone(), r_aba));
+        e.dentro = true;
+        e.pos = (720.0, 80.0);
+        // Ele vai para a janelinha: a aba recebe a saída (o `:hover` dela não fica preso).
+        assert_eq!(e.alvo_do_mouse(&janelinha, r_jan, 2, Modifiers::empty()).0, janelinha);
+        assert_eq!(*da_aba.borrow(), vec![EventType::PointerLeave]);
+        assert!(!e.dentro);
+        assert!(da_janelinha.borrow().is_empty());
+        // O botão apertado na janelinha e o mouse de volta na aba: a janelinha fica com o
+        // mouse (e com o soltar) até ele subir.
+        e.dentro = true;
+        e.botoes = Modifiers::POINTER_BUTTON1;
+        assert_eq!(e.alvo_do_mouse(&aba, r_aba, 3, Modifiers::empty()), (janelinha.clone(), r_jan));
+        assert_eq!(da_aba.borrow().len(), 1);
+        assert!(da_janelinha.borrow().is_empty());
+        // Solto o botão, a aba volta a receber o mouse, e a janelinha, a saída.
+        e.botoes = Modifiers::empty();
+        assert_eq!(e.alvo_do_mouse(&aba, r_aba, 4, Modifiers::empty()).0, aba);
+        assert_eq!(*da_janelinha.borrow(), vec![EventType::PointerLeave]);
+        // A página com o botão segurado fechou: o botão é esquecido.
+        e.botoes = Modifiers::POINTER_BUTTON1;
+        e.dentro = true;
+        drop(aba);
+        assert_eq!(e.alvo_do_mouse(&janelinha, r_jan, 5, Modifiers::empty()).0, janelinha);
+        assert!(e.botoes.is_empty() && !e.dentro);
     }
 
     #[test]

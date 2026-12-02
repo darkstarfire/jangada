@@ -39,6 +39,9 @@ thread_local! {
     pub static COPIADO: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
+/// A placa do compositor e os formatos (fourcc, modificador) que ele aceita.
+type PlacaEFormatos = (DRMDevice, Vec<(u32, u64)>);
+
 mod imp {
     use super::*;
 
@@ -46,7 +49,7 @@ mod imp {
     pub struct GloveDisplay {
         /// O caminho da GPU: a placa do compositor e os formatos que ele aceita. Sem isso
         /// (`None`), o motor desenha na CPU (`BufferSHM`).
-        pub gpu: RefCell<Option<(DRMDevice, Vec<(u32, u64)>)>>,
+        pub gpu: RefCell<Option<PlacaEFormatos>>,
         /// A área de transferência do motor (`get_clipboard`), criada na primeira vez.
         pub area: std::cell::OnceCell<wpe_platform::Clipboard>,
         /// Os formatos de agora, que a janela do motor dá às páginas (`GloveToplevel`):
@@ -464,7 +467,7 @@ fn para_pixmap(buffer: &Buffer) -> Option<Pixmap> {
     for y in 0..h as usize {
         let Some(origem) = dados.get(y * linha..y * linha + largura) else { break };
         let d = &mut destino[y * largura..(y + 1) * largura];
-        for (o, px) in origem.chunks_exact(4).zip(d.chunks_exact_mut(4)) {
+        for (o, px) in origem.as_chunks::<4>().0.iter().zip(d.as_chunks_mut::<4>().0) {
             px.copy_from_slice(&[o[2], o[1], o[0], o[3]]);
         }
     }

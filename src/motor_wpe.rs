@@ -54,10 +54,16 @@ thread_local! {
     static AREA: RefCell<Vec<Pedido>> = const { RefCell::new(Vec::new()) };
     /// A lista de um `<select>` aberta (o WPE não desenha a dele): a página, a lista, onde
     /// ela fica na página e se a janela já a mostrou.
-    static LISTA: RefCell<Option<(glib::WeakRef<WebView>, wk::OptionMenu, (i32, i32, i32, i32), bool)>> = const { RefCell::new(None) };
+    static LISTA: RefCell<Option<ListaAberta>> = const { RefCell::new(None) };
     /// Um `<input type=file>` pedindo arquivo (o WPE não tem a janela de escolher).
     static ARQUIVO: RefCell<Option<(glib::WeakRef<WebView>, wk::FileChooserRequest, bool)>> = const { RefCell::new(None) };
 }
+
+/// Um retângulo na página: (x, y, largura, altura), em pontos.
+type Retangulo = (i32, i32, i32, i32);
+
+/// A lista de um `<select>` aberta: a página, a lista, onde ela fica e se já foi mostrada.
+type ListaAberta = (glib::WeakRef<WebView>, wk::OptionMenu, Retangulo, bool);
 
 /// Um pedido para a área de transferência do glove-ui.
 enum Pedido {
@@ -97,10 +103,10 @@ pub fn iniciar(gpu: bool) {
             Err(m) => Some(m),
         }
     };
-    if let Some(m) = motivo {
-        if depurar() {
-            eprintln!("jangada: caminho SHM/CPU: {m}");
-        }
+    if let Some(m) = motivo
+        && depurar()
+    {
+        eprintln!("jangada: caminho SHM/CPU: {m}");
     }
 }
 
@@ -158,7 +164,7 @@ pub type ItemDaLista = (String, bool, bool, bool);
 
 /// A lista que a página `view` abriu e ainda não foi mostrada: os itens e onde fica (na
 /// página, em pontos). Só uma vez: a janela a mostra.
-pub fn lista_pedida(view: &WebView) -> Option<(Vec<ItemDaLista>, (i32, i32, i32, i32))> {
+pub fn lista_pedida(view: &WebView) -> Option<(Vec<ItemDaLista>, Retangulo)> {
     LISTA.with(|l| {
         let mut l = l.borrow_mut();
         let (w, m, r, mostrada) = l.as_mut()?;
@@ -264,7 +270,7 @@ pub fn ligar_icone(view: &WebView, c: impl Fn(&dyn Fn(&mut Pagina)) + 'static) {
         let mut buf = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h as usize {
             let Some(l) = bytes.get(y * linha..y * linha + w as usize * 4) else { return };
-            for px in l.chunks_exact(4) {
+            for px in l.as_chunks::<4>().0 {
                 buf.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
             }
         }
@@ -664,15 +670,15 @@ impl Lugar {
             JANELA.with(|j| j.state_changed(s));
         }
         let sup = view.and_then(|v| v.wpe_view()).and_then(|v| v.downcast::<GloveView>().ok());
-        if let (Some(view), Some(sup)) = (view, &sup) {
-            if let Some(q) = sup.tomar_quadro() {
-                // No caminho SHM a página não tem superfície própria (nem `frame` do
-                // compositor): o quadro aparece quando a janela o desenha, aqui.
-                if crate::plataforma::depurar_quadros() {
-                    eprintln!("jangada: quadro SHM na tela {} ms", crate::plataforma::ms());
-                }
-                self.quadros.guardar(view.downgrade(), q);
+        if let (Some(view), Some(sup)) = (view, &sup)
+            && let Some(q) = sup.tomar_quadro()
+        {
+            // No caminho SHM a página não tem superfície própria (nem `frame` do
+            // compositor): o quadro aparece quando a janela o desenha, aqui.
+            if crate::plataforma::depurar_quadros() {
+                eprintln!("jangada: quadro SHM na tela {} ms", crate::plataforma::ms());
             }
+            self.quadros.guardar(view.downgrade(), q);
         }
         // O quadro da CPU aparece sem GPU, para uma página sem subsuperfície, ou depois de o
         // compositor recusar um DMA-BUF (`Gpu::falhou`).
@@ -715,10 +721,10 @@ impl Lugar {
     pub fn entrada(&mut self, ui: &mut Ui, view: Option<&WebView>, pagina: Option<&Rc<RefCell<Pagina>>>, area: Rect, teclado: bool, usadas: &[String]) {
         ui.drop_as_copy();
         let Some(view) = view else { return };
-        if let Some((caminhos, (x, y))) = ui.take_drop() {
-            if area.contains((x, y)) {
-                crate::arquivos::soltar(view, caminhos, (x - area.x) as f64, (y - area.y) as f64);
-            }
+        if let Some((caminhos, (x, y))) = ui.take_drop()
+            && area.contains((x, y))
+        {
+            crate::arquivos::soltar(view, caminhos, (x - area.x) as f64, (y - area.y) as f64);
         }
         let Some(v) = view.wpe_view() else { return };
         // A tela em que a janela está, com os Hz que o compositor anuncia: o ritmo dos
@@ -728,10 +734,10 @@ impl Lugar {
         }
         let (mx, my) = ui.pointer();
         if area.contains((mx, my)) {
-            if let Some(p) = pagina {
-                if let Ok(mut p) = p.try_borrow_mut() {
-                    p.mouse = (mx - area.x, my - area.y);
-                }
+            if let Some(p) = pagina
+                && let Ok(mut p) = p.try_borrow_mut()
+            {
+                p.mouse = (mx - area.x, my - area.y);
             }
             if ui.mouse_pressed() && fecha_a_janelinha(crate::ponte::POPUP.with(|p| p.borrow().as_ref().map(|p| p.view == *view))) {
                 CLIQUE_NA_PAGINA.set(true);

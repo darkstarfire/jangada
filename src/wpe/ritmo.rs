@@ -65,16 +65,25 @@ pub fn compositor_mostrou(ms: u32) {
 /// Quanto o deslocamento entre os relógios pode subir por quadro (a deriva entre eles).
 const DERIVA_NS: i64 = 20_000;
 
+/// Uma diferença maior que esta acima do deslocamento não é atraso do `frame`: o relógio
+/// do compositor voltou (os milissegundos de 32 bits dão a volta em 49,7 dias de máquina
+/// ligada, no wlroots), e o deslocamento recomeça.
+const SALTO_NS: i64 = 1_000_000_000;
+
 /// A hora de um quadro do compositor no relógio da Jangada. `recebido`: quando o `frame`
 /// chegou (ns de [`relogio`]); `ms`: a hora que o compositor pôs nele (o relógio dele: o
 /// monotônico no wlroots, o tempo desde que ele subiu no Glove); `desl`: o deslocamento
 /// anterior. O `frame` chega com atraso variável (o laço da janela), mas a hora dele é a do
 /// quadro: a menor diferença vista entre a chegada e ela é a diferença entre os relógios
 /// (subindo devagar, para seguir a deriva). Devolve (a fase, o deslocamento novo).
+///
+/// Um salto de mais de [`SALTO_NS`] para cima recomeça o deslocamento: antes, com o relógio
+/// do compositor dando a volta, o deslocamento velho (o menor) ficava para sempre, a fase
+/// caía 49 dias atrás e os tiques perdiam a grade do compositor até a Jangada fechar.
 pub fn fase_do_quadro(recebido: u64, ms: u32, desl: i64) -> (u64, i64) {
     let deles = ms as i64 * 1_000_000;
     let diferenca = recebido as i64 - deles;
-    let desl = if desl == i64::MAX { diferenca } else { (desl + DERIVA_NS).min(diferenca) };
+    let desl = if desl == i64::MAX || diferenca.saturating_sub(desl) > SALTO_NS { diferenca } else { (desl + DERIVA_NS).min(diferenca) };
     ((deles + desl).clamp(1, recebido as i64) as u64, desl)
 }
 
@@ -521,6 +530,25 @@ mod testes {
         // A fase nunca fica depois da chegada.
         let (f, _) = fase_do_quadro(1_000, 5, i64::MIN / 2);
         assert!(f <= 1_000);
+    }
+
+    #[test]
+    fn o_relogio_do_compositor_da_a_volta() {
+        // 49,7 dias de máquina ligada: os milissegundos do compositor (32 bits) voltam a 0.
+        let antes_ms = u32::MAX - 20;
+        let recebido = 10_000_000_000u64;
+        let (_, desl) = fase_do_quadro(recebido, antes_ms, i64::MAX);
+        // 30 ms depois, o compositor marca 9 ms: o deslocamento recomeça, e a fase fica na
+        // hora do quadro (1 ms antes da chegada), não 49 dias atrás.
+        let chegou = recebido + 30_000_000;
+        let (fase, novo) = fase_do_quadro(chegou, 9, desl);
+        assert_ne!(novo, desl);
+        assert_eq!(fase, chegou);
+        let (fase, _) = fase_do_quadro(chegou + 16_000_000, 24, novo);
+        assert!(chegou + 16_000_000 - fase < 2_000_000, "fase a {} ns da chegada", chegou + 16_000_000 - fase);
+        // Um `frame` atrasado (meio segundo, a janela ocupada) não recomeça nada.
+        let (_, d) = fase_do_quadro(recebido + 500_000_000, antes_ms, desl);
+        assert_eq!(d, desl + DERIVA_NS);
     }
 
     #[test]

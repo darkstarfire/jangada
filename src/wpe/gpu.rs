@@ -197,6 +197,22 @@ fn retido_venceu(desde: Instant, agora: Instant) -> bool {
     agora.duration_since(desde) >= RETER_O_PRIMEIRO
 }
 
+/// Quanto falta para o primeiro dos retidos (chegados em `desdes`) vencer; `None` sem
+/// retido. É o prazo do temporizador que o põe na tela: com o laço da GLib (sem batida),
+/// nada mais acordava a Jangada se a página só mandasse um quadro, e ele ficava retido (a
+/// cor de fundo no lugar da página) até o mouse mexer.
+fn proximo_vencimento(desdes: impl Iterator<Item = Instant>, agora: Instant) -> Option<Duration> {
+    desdes.map(|d| RETER_O_PRIMEIRO.saturating_sub(agora.saturating_duration_since(d))).min()
+}
+
+/// O que fazer com o `wl_buffer` que o compositor criou (`created`): `pagina`, se a página
+/// ainda existe; `registro`, se o buffer do motor ainda está com ela. Sem os dois, ele é
+/// destruído (antes, o de uma aba fechada enquanto o compositor o criava ficava vivo no
+/// compositor, com a memória da GPU dele, até a Jangada fechar).
+fn guardar_o_criado(pagina: bool, registro: bool) -> bool {
+    pagina && registro
+}
+
 /// O que fazer com o motor depois de soltar o estado (chamar o motor dentro do despacho
 /// poderia voltar para cá).
 enum Acao {
@@ -290,6 +306,10 @@ pub struct Gpu {
     /// Quadros desde o último aviso do ritmo no log, quando ele começou e o maior
     /// intervalo entre dois quadros nele.
     contagem: Cell<(u32, Option<Instant>, Duration)>,
+    /// A própria `Gpu`, para o temporizador dos retidos.
+    eu: std::rc::Weak<Gpu>,
+    /// Há um temporizador armado para os retidos ([`proximo_vencimento`]).
+    vencimento: Cell<bool>,
 }
 
 /// O que o compositor oferece para a GPU.
@@ -384,7 +404,7 @@ impl Gpu {
         let viewporter: WpViewporter = globais.bind(&qh, 1..=1, ()).map_err(|_| "o compositor não tem wp_viewporter".to_string())?;
         let dmabuf: ZwpLinuxDmabufV1 = globais.bind(&qh, 3..=5, ()).map_err(|_| "o compositor não tem zwp_linux_dmabuf_v1".to_string())?;
         let lig = Ligacao { qh: qh.clone(), compositor, subcompositor, viewporter, dmabuf, paginas: HashMap::new(), proxima: 1, depois: Vec::new(), modo: Modo::Normal, oferecidos: Vec::new(), recusados: Vec::new(), trocar_formatos: false };
-        Ok(Rc::new(Gpu {
+        Ok(Rc::new_cyclic(|eu| Gpu {
             conn: conn.clone(),
             fila: RefCell::new(fila),
             estado: RefCell::new(lig),
@@ -392,7 +412,31 @@ impl Gpu {
             proximo_buffer: Cell::new(1),
             ultimo_quadro: Cell::new(None),
             contagem: Cell::new((0, None, Duration::ZERO)),
+            eu: eu.clone(),
+            vencimento: Cell::new(false),
         }))
+    }
+
+    /// Arma o temporizador que põe na tela o primeiro retido que vencer (um por vez).
+    fn armar_vencimento(&self) {
+        if self.vencimento.get() {
+            return;
+        }
+        let Ok(e) = self.estado.try_borrow() else { return };
+        let Some(prazo) = proximo_vencimento(e.paginas.values().filter_map(|p| p.retido.as_ref().map(|r| r.3)), Instant::now()) else { return };
+        drop(e);
+        self.vencimento.set(true);
+        let eu = self.eu.clone();
+        // Um milissegundo a mais: no disparo, ele já venceu.
+        glib::timeout_add_local_once(prazo + Duration::from_millis(1), move || {
+            if let Some(g) = eu.upgrade() {
+                g.vencimento.set(false);
+                g.despachar();
+            }
+        });
+        // A fonte nova vale no próximo `poll` da GLib: fora do despacho dela (o `created`
+        // vem na fila do Wayland), o `poll` em andamento não a conhece (`LacoGlib`).
+        glib::MainContext::default().wakeup();
     }
 
     /// Uma subsuperfície para a página `view`, filha de `pai` (a janela). Devolve o número
@@ -531,7 +575,8 @@ impl Gpu {
     }
 
     /// Os primeiros quadros retidos que esperaram demais vão para a tela (chamado a cada
-    /// despacho; a batida fica rápida enquanto há quadros andando).
+    /// despacho, e pelo temporizador de [`Gpu::armar_vencimento`] quando nada mais acorda a
+    /// Jangada).
     fn vencer_retidos(&self) {
         let Ok(mut e) = self.estado.try_borrow_mut() else { return };
         let qh = e.qh.clone();
@@ -645,6 +690,7 @@ impl Gpu {
         }
         let _ = self.conn.flush();
         self.fazer_depois();
+        self.armar_vencimento();
         true
     }
 
@@ -661,6 +707,8 @@ impl Gpu {
         }
         let _ = self.conn.flush();
         self.fazer_depois();
+        // Um retido novo (o `created` do buffer dele veio agora) ou um que ainda espera.
+        self.armar_vencimento();
     }
 
     /// Há quadros andando (a batida da GLib fica rápida enquanto isso).
@@ -706,10 +754,10 @@ impl Gpu {
             return;
         };
         for (id, chave) in soltos {
-            if let Some(r) = e.paginas.get_mut(&id).and_then(|p| p.buffers.remove(&chave)) {
-                if let Some(wl) = r.wl {
-                    wl.destroy();
-                }
+            if let Some(r) = e.paginas.get_mut(&id).and_then(|p| p.buffers.remove(&chave))
+                && let Some(wl) = r.wl
+            {
+                wl.destroy();
             }
         }
     }
@@ -839,7 +887,7 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Consulta {
                 // `pread` (o descritor é compartilhado: nada de mexer na posição dele).
                 let mut dados = vec![0u8; size as usize];
                 if std::fs::File::from(fd).read_exact_at(&mut dados, 0).is_ok() {
-                    r.tabela = dados.chunks_exact(16).map(|c| (u32::from_ne_bytes(c[0..4].try_into().unwrap()), u64::from_ne_bytes(c[8..16].try_into().unwrap()))).collect();
+                    r.tabela = dados.as_chunks::<16>().0.iter().map(|c| (u32::from_ne_bytes(c[0..4].try_into().unwrap()), u64::from_ne_bytes(c[8..16].try_into().unwrap()))).collect();
                 }
             }
             Event::MainDevice { device } => {
@@ -848,11 +896,11 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Consulta {
                 }
             }
             Event::TrancheFormats { indices } => {
-                for i in indices.chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]]) as usize) {
-                    if let Some(&f) = r.tabela.get(i) {
-                        if !r.formatos.contains(&f) {
-                            r.formatos.push(f);
-                        }
+                for i in indices.as_chunks::<2>().0.iter().map(|c| u16::from_ne_bytes([c[0], c[1]]) as usize) {
+                    if let Some(&f) = r.tabela.get(i)
+                        && !r.formatos.contains(&f)
+                    {
+                        r.formatos.push(f);
                     }
                 }
             }
@@ -866,15 +914,19 @@ impl Dispatch<ZwpLinuxBufferParamsV1, (u32, u64)> for Ligacao {
     fn event(st: &mut Self, params: &ZwpLinuxBufferParamsV1, ev: zwp_linux_buffer_params_v1::Event, &(id, chave): &(u32, u64), _: &Connection, qh: &QueueHandle<Self>) {
         use zwp_linux_buffer_params_v1::Event;
         params.destroy();
+        if let Event::Created { buffer } = &ev {
+            let pagina = st.paginas.get(&id);
+            if !guardar_o_criado(pagina.is_some(), pagina.is_some_and(|p| p.buffers.contains_key(&chave))) {
+                // A aba fechou, ou o motor já soltou este buffer.
+                buffer.destroy();
+                return;
+            }
+        }
         let Some(p) = st.paginas.get_mut(&id) else { return };
         match ev {
             Event::Created { buffer } => {
                 let _ = buffer.data::<OnceLock<(u32, u64)>>().map(|d| d.set((id, chave)));
-                let Some(r) = p.buffers.get_mut(&chave) else {
-                    // O motor já soltou este buffer.
-                    buffer.destroy();
-                    return;
-                };
+                let Some(r) = p.buffers.get_mut(&chave) else { return };
                 r.wl = Some(buffer.clone());
                 if p.esperando.as_ref().is_some_and(|e| e.0 == chave) {
                     let (_, b, dano) = p.esperando.take().unwrap();
@@ -971,6 +1023,28 @@ mod testes {
         let t = Instant::now();
         assert!(!retido_venceu(t, t + Duration::from_millis(100)));
         assert!(retido_venceu(t, t + RETER_O_PRIMEIRO));
+    }
+
+    #[test]
+    fn o_retido_tem_prazo_para_entrar() {
+        let t = Instant::now();
+        // Sem retido, nenhum temporizador.
+        assert_eq!(proximo_vencimento(std::iter::empty(), t), None);
+        // O prazo é o do mais antigo: chegou há 100 ms, faltam 50.
+        let agora = t + Duration::from_millis(100);
+        assert_eq!(proximo_vencimento([t, t + Duration::from_millis(90)].into_iter(), agora), Some(Duration::from_millis(50)));
+        // Já vencido: agora (o disparo o põe na tela).
+        assert_eq!(proximo_vencimento([t].into_iter(), t + Duration::from_secs(1)), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn o_buffer_criado_para_uma_aba_fechada_sai() {
+        // A página e o buffer do motor ainda lá: fica.
+        assert!(guardar_o_criado(true, true));
+        // O motor soltou o buffer antes de o compositor terminar.
+        assert!(!guardar_o_criado(true, false));
+        // A aba fechou enquanto o compositor o criava (antes ele ficava vivo no compositor).
+        assert!(!guardar_o_criado(false, false));
     }
 
     #[test]
