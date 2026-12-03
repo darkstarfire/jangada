@@ -1163,6 +1163,8 @@ vê `(pointer:fine)` e `(hover:hover)` verdadeiros, e `navigator.language` é `p
 **Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 35, WPE 74,
 glove-ui 18; clippy 51/44, sem piora.
 
+**Conferido no Glove em 3/12:** avançar e voltar o vídeo, e ele continua tocando.
+
 **Provável também no 7.16:** o "Something went wrong" depois de muitos redimensionamentos
 vinha com o vídeo tocando por mais de um minuto, ou seja, já além do trecho sem atestado. A
 mensagem é a mesma. É provável que fosse esta causa, mais do que a memória da placa (que
@@ -1185,7 +1187,6 @@ inspetor remoto. O inspetor só responde quando a página já subiu.
    - a alça de redimensionar do canto (7.16);
    - o arrasto ainda pouco suave, e o vídeo preto depois de muitos redimensionamentos
      (7.16): os logs de lá;
-   - avançar o vídeo do YouTube depois da correção do atestado (7.18);
    - a lista do `<select>`;
    - enviar arquivo (`<input type="file">`);
    - soltar e colar arquivos na página;
@@ -1198,7 +1199,8 @@ inspetor remoto. O inspetor só responde quando a página já subiu.
    - a rolagem rápida e a janelinha das extensões;
    - a troca de abas, a seleção, copiar e colar;
    - acentos e cedilha, Ctrl+clique e Shift+clique;
-   - a tela cheia do vídeo com Esc, e o vídeo em 1080p.
+   - a tela cheia do vídeo com Esc, e o vídeo em 1080p;
+   - avançar e voltar o vídeo do YouTube, que continua tocando (7.18, em 3/12).
 2. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
 3. O ritmo dos quadros (7.8) conferido no Glove de verdade com a tela acesa, e numa tela
@@ -1218,7 +1220,7 @@ inspetor remoto. O inspetor só responde quando a página já subiu.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 53 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 54 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.104, 7.17) |
 | glove-ui `jangada/redimensionar` (no fork, **o submódulo**) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), no PR #4. Antes era o `f58cfbf`, sobre o `ec037d4` |
@@ -1275,7 +1277,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `33786a1` | A alça de redimensionar do canto no WPE; o vídeo preto e o arrasto pouco suave medidos (7.16) |
 | `a06251d`, `ab404ad` | O glove-ui no 0.2.104 do Fabio, com a faixa de redimensionar rebaseada (`5e0c2b5`, 7.17), e o `Cargo.lock` dele |
 | `482465c` | O PR da faixa de redimensionar aberto no repositório do Fabio (`fabioaacarneiro/glove-ui#4`, 7.17) |
-| (o seguinte) | O vídeo do YouTube que parava ao avançar: a página vê mouse e teclado, e a língua do locale (7.18) |
+| `05a5bc8` | O vídeo do YouTube que parava ao avançar: a página vê mouse e teclado, e a língua do locale (7.18) |
+| (o seguinte) | A correção do 7.18 conferida no Glove |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1421,7 +1424,7 @@ Legenda:
 | Apagar dados de navegação | **Feito** | Pela ffi (o `clear` da crate não faz nada) |
 | Copiar imagem | **Feito** | `ui.copy_files`: o glove-ui oferece PNG e o arquivo |
 | Área de transferência da página (Ctrl+C/V no site) | **Pronto** | Copiar e Recortar pelo motor, em qualquer frame (também num iframe de outro site), por uma `WPEClipboard` da display; `execCommand('copy')` e `navigator.clipboard` chegam ao sistema; colar texto e arquivos pelo glove-ui (7.4). Seleção, copiar e colar conferidos no Glove em 2/12 (7.14) |
-| Vídeo | **Pronto** | O YouTube toca; em Full HD (1080p) conferido no Glove em 2/12 (7.14). Medido sem tela: 47% de CPU no `WPEWebProcess`. Avançar o vídeo parava por atestado negado (a página não via mouse), corrigido em 7.18 |
+| Vídeo | **Pronto** | O YouTube toca; em Full HD (1080p) conferido no Glove em 2/12 (7.14). Medido sem tela: 47% de CPU no `WPEWebProcess`. Avançar o vídeo parava por atestado negado (a página não via mouse), corrigido em 7.18 e conferido no Glove em 3/12 |
 | Áudio, WebRTC, MSE, EME | **Em aberto** | GStreamer ligado ao `libWPEWebKit`; não testados |
 | Corretor ortográfico (pt_BR, en_US) | **Feito** | O WPE do sistema liga o `enchant-2` |
 
