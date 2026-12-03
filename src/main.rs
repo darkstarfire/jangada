@@ -201,8 +201,50 @@ pub fn site(url: &str) -> String {
     h.strip_prefix("www.").unwrap_or(h).to_string()
 }
 
+/// O teto que a Jangada dá aos próprios arquivos abertos: o limite rígido, até 65536.
+const ARQUIVOS_ABERTOS: u64 = 65536;
+
+/// O limite flexível novo de arquivos abertos (`None`: fica como está). Os processos do
+/// motor (a página, a rede) herdam o da Jangada, e a sessão do Glove dá 1024 (o rígido é
+/// 4096). O WebKit 2.54 deixa cercas de GPU (`sync_file`) abertas no processo da página a
+/// cada tamanho novo da janela; com 1024, um minuto redimensionando esgotava o processo e a
+/// página congelava (o Firefox e o Chromium também sobem o flexível até o rígido).
+fn limite_de_arquivos(flexivel: u64, rigido: u64) -> Option<u64> {
+    let alvo = rigido.min(ARQUIVOS_ABERTOS);
+    (alvo > flexivel).then_some(alvo)
+}
+
+/// Sobe o limite flexível de arquivos abertos ([`limite_de_arquivos`]).
+fn subir_limite_de_arquivos() {
+    let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: `r` é um `rlimit` válido para o `getrlimit`/`setrlimit` escreverem e lerem.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) != 0 {
+            return;
+        }
+        if let Some(novo) = limite_de_arquivos(r.rlim_cur, r.rlim_max) {
+            r.rlim_cur = novo;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn o_limite_de_arquivos_sobe_ate_o_rigido() {
+        use super::{limite_de_arquivos, ARQUIVOS_ABERTOS};
+        // A sessão do Glove: 1024 de 4096; o motor fica com 4096.
+        assert_eq!(limite_de_arquivos(1024, 4096), Some(4096));
+        // Já no rígido: nada.
+        assert_eq!(limite_de_arquivos(4096, 4096), None);
+        // Rígido enorme (ou infinito): até 65536.
+        assert_eq!(limite_de_arquivos(1024, 1 << 20), Some(ARQUIVOS_ABERTOS));
+        assert_eq!(limite_de_arquivos(1024, u64::MAX), Some(ARQUIVOS_ABERTOS));
+        // Alguém já deu mais que o teto: não desce.
+        assert_eq!(limite_de_arquivos(100_000, 1 << 20), None);
+    }
+
     #[test]
     fn so_o_motor_do_pacote_leva_a_pasta_dele() {
         let linha = |c: &str| format!("7f0000000000-7f0000100000 r-xp 00000000 08:01 123  {c}\n");
@@ -4434,6 +4476,9 @@ fn motor_do_pacote(maps: &str) -> bool {
 }
 
 fn main() -> std::process::ExitCode {
+    // The engine processes inherit the open files limit of this one (see
+    // `limite_de_arquivos`): raise it before any of them starts.
+    subir_limite_de_arquivos();
     // The processes of the engine (the page, the network, the GPU) are other programs: with
     // the engine of the package they must find its libraries too (the package also writes
     // the path in them; this covers a package made before that). Only when this process

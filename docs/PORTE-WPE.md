@@ -430,7 +430,14 @@ param num `compile_error!` do `main.rs`.
     (`Ui::is_fullscreen`), o estado `FULLSCREEN` volta ao motor, que só então segue.
 - `wpe/plataforma.rs`: `GloveDisplay`, `GloveView` (DMA-BUF para a subsuperfície, SHM
   para a janela, o cursor pedido), `GloveIme` (vazio).
-- `wpe/gpu.rs`: a negociação e a apresentação (3.4).
+- `wpe/gpu.rs`: a negociação e a apresentação (3.4). Ela também vigia a página na tela
+  (`vigia`): se o motor não manda o quadro do tamanho novo, a Jangada o cutuca com um
+  `buffer_rendered`, porque o compositor do WebKit fica esperando o `frame done` de um
+  quadro que não conseguiu criar. Sem quadro depois de três cutucadas, o processo da
+  página é encerrado e a aba vai para a página de erro (RELATORIO 7.19).
+- `main.rs`: o limite flexível de arquivos abertos sobe até o rígido (no máximo 65536)
+  antes de o motor nascer. Os processos dele o herdam, e o driver da NVIDIA deixa cercas
+  `sync_file` abertas no processo da página a cada redimensionamento (RELATORIO 7.19).
 - `wpe/entrada.rs`: `ui::Input` → `wpe_platform::Event` (movimento, botões 1/2/3 com
   contagem de cliques, rolagem precisa, teclas especiais e texto digitado como keysyms),
   em pontos.

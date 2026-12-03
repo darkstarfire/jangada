@@ -167,6 +167,14 @@ struct Pagina {
     /// O primeiro quadro da página, retido fora da tela ([`RETER_O_PRIMEIRO`]): o
     /// `wl_buffer`, o buffer do motor, o dano e quando chegou.
     retido: Option<(WlBuffer, Buffer, Vec<[i32; 4]>, Instant)>,
+    /// O tamanho do último buffer que o motor mandou (pixels): `(0, 0)` sem nenhum, ou com
+    /// a página desenhada pela janela (a [`vigia`] não olha).
+    recebido: (i32, i32),
+    /// A última novidade da página para a [`vigia`]: um quadro, um tamanho novo ou uma
+    /// cutucada.
+    novidade: Instant,
+    /// Quantas vezes a [`vigia`] cutucou o motor sem o quadro vir.
+    cutucadas: u32,
 }
 
 /// Quanto o primeiro quadro de uma página fica retido esperando o segundo. O motor compõe o
@@ -207,6 +215,67 @@ fn proximo_vencimento(desdes: impl Iterator<Item = Instant>, agora: Instant) -> 
     desdes.map(|d| RETER_O_PRIMEIRO.saturating_sub(agora.saturating_duration_since(d))).min()
 }
 
+/// Quanto a [`vigia`] espera o quadro do tamanho novo antes da primeira cutucada.
+const VIGIA: Duration = Duration::from_secs(1);
+/// O maior intervalo entre cutucadas (elas dobram até ele).
+const VIGIA_MAX: Duration = Duration::from_secs(16);
+
+/// Depois de tantas cutucadas sem quadro, no prazo seguinte (uns 15 s depois de a página
+/// parar: 1 + 2 + 4 + 8), o processo da página não consegue mais desenhar e é encerrado
+/// ([`depois_da_vigia`]).
+const CUTUCADAS_ATE_ENCERRAR: u32 = 3;
+
+/// O que a [`vigia`] faz quando o prazo vence.
+#[derive(Debug, PartialEq, Eq)]
+enum Vigiar {
+    /// Um `buffer_rendered`: o motor tenta de novo.
+    Cutucar,
+    /// O processo da página esgotou o que precisa para criar buffers (no WebKit 2.54 com a
+    /// NVIDIA, os descritores: o driver deixa uma cerca `sync_file` aberta a cada tanto do
+    /// redimensionamento, e o processo chega ao limite de arquivos abertos). Cutucar não
+    /// adianta mais: encerrado, ele vai para a página de erro, e Tentar de Novo recarrega
+    /// num processo novo, no lugar de a página ficar congelada sem aviso.
+    Encerrar,
+}
+
+/// A [`Vigiar`] depois de `cutucadas` cutucadas sem quadro.
+fn depois_da_vigia(cutucadas: u32) -> Vigiar {
+    if cutucadas >= CUTUCADAS_ATE_ENCERRAR { Vigiar::Encerrar } else { Vigiar::Cutucar }
+}
+
+/// O intervalo depois de `cutucadas` cutucadas sem quadro: 1, 2, 4, 8, 16, 16… s.
+fn espera_da_vigia(cutucadas: u32) -> Duration {
+    (VIGIA * 2u32.pow(cutucadas.min(4))).min(VIGIA_MAX)
+}
+
+/// Quando cutucar o motor de uma página (`buffer_rendered` sem quadro); `None`: ele não
+/// espera nada da Jangada.
+///
+/// Ao mudar de tamanho, o motor joga fora os buffers do tamanho velho e cria os do novo
+/// (`AcceleratedSurface::SwapChain`). Se a criação falha ("Failed to create EGL image for
+/// DMABufs": no WebKit 2.54 com a NVIDIA, o processo da página sem descritores livres,
+/// [`Vigiar::Encerrar`]), o compositor do motor desenha sem buffer, não manda quadro, e
+/// fica esperando o `frame done` desse quadro que não foi: a página congela para sempre no
+/// último quadro (o vídeo segue no som e no relógio). Um `buffer_rendered` é esse `frame
+/// done`: o motor tenta de novo (uma falha de passagem se resolve na primeira cutucada).
+///
+/// Só cutuca quem deve um quadro: o último que chegou (`recebido`, pixels) não tem o
+/// tamanho da área (`area`, pontos, na `escala`; um pixel de folga, o arredondamento da
+/// escala fracionária), e a Jangada não segura nenhum quadro dela (`devendo`: um na tela à
+/// espera do `frame` do compositor, ou um esperando o `wl_buffer`; aí quem espera é ela).
+/// Fora disso o motor está parado de verdade (a página sem animação) ou desenhando, e a
+/// cutucada seria um `frame done` fora de hora.
+fn vigia(recebido: (i32, i32), area: (i32, i32), escala: f64, devendo: bool, novidade: Instant, cutucadas: u32) -> Option<Instant> {
+    if devendo || recebido == (0, 0) || area.0 <= 0 || area.1 <= 0 {
+        return None;
+    }
+    let esperado = ((area.0 as f64 * escala).ceil() as i32, (area.1 as f64 * escala).ceil() as i32);
+    if (recebido.0 - esperado.0).abs() <= 1 && (recebido.1 - esperado.1).abs() <= 1 {
+        return None;
+    }
+    Some(novidade + espera_da_vigia(cutucadas))
+}
+
 /// O que fazer com o `wl_buffer` que o compositor criou (`created`): `pagina`, se a página
 /// ainda existe; `registro`, se o buffer do motor ainda está com ela. Sem os dois, ele é
 /// destruído (antes, o de uma aba fechada enquanto o compositor o criava ficava vivo no
@@ -240,6 +309,10 @@ enum Acao {
     Solto(View, Buffer),
     /// O compositor recusou o buffer que esperava: ele vai pela CPU (a janela o desenha).
     PelaCpu(View, Buffer),
+    /// A [`vigia`]: o motor espera um `frame done` de um quadro que não mandou.
+    Cutucar(View),
+    /// A [`vigia`] desistiu: o processo da página é encerrado ([`Vigiar::Encerrar`]).
+    Encerrar(View),
 }
 
 /// O estado da fila de eventos da Jangada na conexão do glove-ui.
@@ -330,6 +403,8 @@ pub struct Gpu {
     eu: std::rc::Weak<Gpu>,
     /// Há um temporizador armado para os retidos ([`proximo_vencimento`]).
     vencimento: Cell<bool>,
+    /// O prazo do temporizador da [`vigia`], se armado.
+    vigiando: Cell<Option<Instant>>,
 }
 
 /// O que o compositor oferece para a GPU.
@@ -434,6 +509,7 @@ impl Gpu {
             contagem: Cell::new((0, None, Duration::ZERO)),
             eu: eu.clone(),
             vencimento: Cell::new(false),
+            vigiando: Cell::new(None),
         }))
     }
 
@@ -459,6 +535,72 @@ impl Gpu {
         glib::MainContext::default().wakeup();
     }
 
+    /// O próximo prazo da [`vigia`] entre as páginas na tela.
+    fn proxima_vigia(&self) -> Option<Instant> {
+        let e = self.estado.try_borrow().ok()?;
+        e.paginas
+            .values()
+            .filter(|p| p.view.upgrade().is_some_and(|v| v.is_mapped()))
+            .filter_map(|p| vigia(p.recebido, (p.area.2, p.area.3), p.escala, p.na_tela.is_some() || p.esperando.is_some(), p.novidade, p.cutucadas))
+            .min()
+    }
+
+    /// Arma o temporizador da [`vigia`] para o próximo prazo (se for antes do armado).
+    fn armar_vigia(&self) {
+        let Some(prazo) = self.proxima_vigia() else { return };
+        if self.vigiando.get().is_some_and(|armado| armado <= prazo) {
+            return;
+        }
+        self.vigiando.set(Some(prazo));
+        let eu = self.eu.clone();
+        glib::timeout_add_local_once(prazo.saturating_duration_since(Instant::now()) + Duration::from_millis(1), move || {
+            if let Some(g) = eu.upgrade() {
+                if g.vigiando.get() == Some(prazo) {
+                    g.vigiando.set(None);
+                }
+                g.vigiar();
+            }
+        });
+        glib::MainContext::default().wakeup();
+    }
+
+    /// Cutuca o motor das páginas cujo prazo da [`vigia`] venceu, e arma o próximo.
+    fn vigiar(&self) {
+        let agora = Instant::now();
+        {
+            let Ok(mut e) = self.estado.try_borrow_mut() else { return };
+            let mut acoes = Vec::new();
+            for p in e.paginas.values_mut() {
+                let Some(v) = p.view.upgrade().filter(|v| v.is_mapped()) else { continue };
+                let devendo = p.na_tela.is_some() || p.esperando.is_some();
+                if !vigia(p.recebido, (p.area.2, p.area.3), p.escala, devendo, p.novidade, p.cutucadas).is_some_and(|t| t <= agora) {
+                    continue;
+                }
+                match depois_da_vigia(p.cutucadas) {
+                    Vigiar::Cutucar => {
+                        p.cutucadas += 1;
+                        p.novidade = agora;
+                        if depurar() {
+                            eprintln!("jangada: aba {}: o motor não mandou o quadro do tamanho novo ({}x{} pt, o último {}x{} px); cutucado ({}ª vez)", p.id, p.area.2, p.area.3, p.recebido.0, p.recebido.1, p.cutucadas);
+                        }
+                        acoes.push(Acao::Cutucar(v));
+                    }
+                    Vigiar::Encerrar => {
+                        // Sempre no log: é a página de erro sem outra explicação.
+                        eprintln!("jangada: aba {}: o motor não desenha mais ({} cutucadas sem o quadro de {}x{} pt); o processo da página é encerrado", p.id, p.cutucadas, p.area.2, p.area.3);
+                        // A vigia para até o próximo quadro (o do processo novo).
+                        p.recebido = (0, 0);
+                        p.cutucadas = 0;
+                        acoes.push(Acao::Encerrar(v));
+                    }
+                }
+            }
+            e.depois.extend(acoes);
+        }
+        self.fazer_depois();
+        self.armar_vigia();
+    }
+
     /// Uma subsuperfície para a página `view`, filha de `pai` (a janela). Devolve o número
     /// dela.
     pub fn nova_pagina(&self, pai: &WlSurface, view: &View, embaixo: bool) -> u32 {
@@ -480,7 +622,7 @@ impl Gpu {
         superficie.commit();
         let id = e.proxima;
         e.proxima += 1;
-        e.paginas.insert(id, Pagina { id, superficie, sub, pai: pai.clone(), viewport, view: view.downgrade(), buffers: HashMap::new(), na_tela: None, quadros: 0, esperando: None, area: (0, 0, 0, 0), px: (0, 0), escala: 1.0, retido: None });
+        e.paginas.insert(id, Pagina { id, superficie, sub, pai: pai.clone(), viewport, view: view.downgrade(), buffers: HashMap::new(), na_tela: None, quadros: 0, esperando: None, area: (0, 0, 0, 0), px: (0, 0), escala: 1.0, retido: None, recebido: (0, 0), novidade: Instant::now(), cutucadas: 0 });
         drop(e);
         let _ = self.conn.flush();
         id
@@ -498,12 +640,18 @@ impl Gpu {
         if (p.area.0, p.area.1) != (x, y) {
             p.sub.set_position(x, y);
         }
+        if (p.area.2, p.area.3, p.escala) != (w, h, escala) {
+            // Um tamanho novo: o motor tem um quadro dele para mandar.
+            p.novidade = Instant::now();
+            p.cutucadas = 0;
+        }
         p.area = (x, y, w, h);
         p.escala = escala;
         ajustar(p, &compositor, &qh);
         p.superficie.commit();
         drop(e);
         let _ = self.conn.flush();
+        self.armar_vigia();
     }
 
     /// Quanto da área (pontos, a partir do canto de cima à esquerda) o quadro na
@@ -581,6 +729,8 @@ impl Gpu {
             e = self.estado.borrow_mut();
         }
         let Some(p) = e.paginas.get_mut(&id) else { return };
+        // Fora da subsuperfície (desenhada pela janela, ou atrás): a vigia não olha.
+        p.recebido = (0, 0);
         if p.na_tela.is_none() && p.px == (0, 0) {
             return;
         }
@@ -637,6 +787,9 @@ impl Gpu {
         let dmabuf = e.dmabuf.clone();
         let Some(p) = e.paginas.get_mut(&id) else { return false };
         let b: Buffer = buffer.clone().upcast();
+        p.recebido = (b.width(), b.height());
+        p.novidade = Instant::now();
+        p.cutucadas = 0;
         match p.buffers.get(&chave) {
             Some(r) if r.falhou => return false,
             Some(Registro { wl: Some(wl), .. }) => {
@@ -716,6 +869,7 @@ impl Gpu {
         let _ = self.conn.flush();
         self.fazer_depois();
         self.armar_vencimento();
+        self.armar_vigia();
         true
     }
 
@@ -796,6 +950,19 @@ impl Gpu {
             match a {
                 Acao::Desenhado(v, b) => v.buffer_rendered(&b),
                 Acao::Solto(v, b) => v.buffer_released(&b),
+                Acao::Cutucar(v) => {
+                    // O motor não olha o buffer do `buffer-rendered` (só manda o `frame
+                    // done`); um de 1x1 na memória comum, já que os dele podem ter ido.
+                    if let Some(d) = v.display() {
+                        let b = wpe_platform::BufferSHM::new(&d, 1, 1, wpe_platform::PixelFormat::Argb8888, &glib::Bytes::from_static(&[0; 4]), 4);
+                        v.buffer_rendered(b.upcast_ref::<Buffer>());
+                    }
+                }
+                Acao::Encerrar(v) => {
+                    if let Ok(gv) = v.downcast::<crate::plataforma::GloveView>() {
+                        gv.encerrar_pagina();
+                    }
+                }
                 Acao::PelaCpu(v, b) => match v.downcast::<crate::plataforma::GloveView>() {
                     Ok(gv) => gv.quadro_pela_cpu(b),
                     Err(v) => {
@@ -1070,6 +1237,34 @@ mod testes {
         let t = Instant::now();
         assert!(!retido_venceu(t, t + Duration::from_millis(100)));
         assert!(retido_venceu(t, t + RETER_O_PRIMEIRO));
+    }
+
+    #[test]
+    fn a_vigia_cutuca_o_motor_que_nao_mandou_o_tamanho_novo() {
+        let t = Instant::now();
+        // O último quadro tem o tamanho da área: nada a esperar (a página parada).
+        assert_eq!(vigia((1100, 648), (1100, 648), 1.0, false, t, 0), None);
+        assert_eq!(vigia((2200, 1296), (1100, 648), 2.0, false, t, 0), None);
+        // Escala fracionária: 551 pt a 1,25 são 688,75 px; o motor desenha 689 (ou 688).
+        assert_eq!(vigia((689, 600), (551, 480), 1.25, false, t, 0), None);
+        assert_eq!(vigia((688, 600), (551, 480), 1.25, false, t, 0), None);
+        // A janela mudou (a área é 748, o último quadro 1079) e o quadro novo não veio:
+        // cutuca um segundo depois da novidade (o último redimensionamento).
+        assert_eq!(vigia((1079, 648), (748, 648), 1.0, false, t, 0), Some(t + VIGIA));
+        // A Jangada segura um quadro dela (à espera do compositor): quem espera é ela.
+        assert_eq!(vigia((1079, 648), (748, 648), 1.0, true, t, 0), None);
+        // Sem quadro nenhum ainda (a página carregando) ou sem área: nada.
+        assert_eq!(vigia((0, 0), (748, 648), 1.0, false, t, 0), None);
+        assert_eq!(vigia((1079, 648), (0, 648), 1.0, false, t, 0), None);
+        // Sem o quadro depois da cutucada, as próximas dobram até 16 s.
+        assert_eq!(vigia((1079, 648), (748, 648), 1.0, false, t, 1), Some(t + Duration::from_secs(2)));
+        assert_eq!(espera_da_vigia(3), Duration::from_secs(8));
+        assert_eq!(espera_da_vigia(4), VIGIA_MAX);
+        assert_eq!(espera_da_vigia(40), VIGIA_MAX);
+        // Três cutucadas sem quadro, e mais 8 s (uns 15 s): o processo da página é encerrado.
+        assert_eq!(depois_da_vigia(0), Vigiar::Cutucar);
+        assert_eq!(depois_da_vigia(2), Vigiar::Cutucar);
+        assert_eq!(depois_da_vigia(CUTUCADAS_ATE_ENCERRAR), Vigiar::Encerrar);
     }
 
     #[test]

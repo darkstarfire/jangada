@@ -610,7 +610,7 @@ impl Lugar {
         }
         let sup = view.wpe_view()?.downcast::<GloveView>().ok()?;
         let id = g.nova_pagina(&self.janela.surface, sup.upcast_ref(), true);
-        sup.usar_gpu(g.clone(), id);
+        sup.usar_gpu(g.clone(), id, view);
         self.paginas.push((view.downgrade(), id));
         Some((g, id))
     }

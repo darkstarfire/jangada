@@ -49,11 +49,19 @@ O resumo:
   parecia "elástico": o quadro de antes era esticado até o tamanho novo. Agora ele fica no
   tamanho dele (7.15), o que o Glove confirmou. A alça de redimensionar do canto voltou no
   WPE (7.16). O vídeo do YouTube que parava ao avançar ("Something went wrong") era o
-  atestado do BotGuard negado: a página não via mouse; corrigido (7.18).
+  atestado do BotGuard negado: a página não via mouse; corrigido (7.18). A página que
+  congelava no último quadro depois de um minuto redimensionando era o processo dela sem
+  descritores: o driver da NVIDIA deixa cercas de GPU abertas a cada redimensionamento, e
+  a sessão do Glove dá 1024. A Jangada sobe o limite para o rígido (4096 lá), destrava o
+  compositor do motor quando ele não manda o quadro do tamanho novo e, se o processo
+  esgotar mesmo assim, o encerra: a aba vai para "A página parou de responder" e Tentar de
+  Novo a recarrega (7.19).
 - **Falta:**
   - o arrasto ainda não é suave no Glove, e o vídeo do YouTube fica preto depois de muitos
     redimensionamentos (7.16): a placa de 2 GB enche com o cache de GPU do WebKit, e a
     mesma mensagem pode ter sido o atestado (7.18);
+  - o vazamento das cercas de GPU no redimensionamento (7.19) é do driver da NVIDIA 580
+    com o WebKit 2.54 (o WebKitGTK vaza igual): falta o relato a eles;
   - o `<select>`, enviar arquivo e soltar arquivos na página;
   - o WebRTC e o ritmo dos quadros numa tela de mais de 60 Hz;
   - os pacotes;
@@ -1182,11 +1190,93 @@ sem ele. Fica com o item do pacote (decidir `-DENABLE_WEB_RTC=ON`).
 **Os testes sem tela** ganharam um teclado virtual (`wlctl tecla CÓDIGO`) e uma sonda pelo
 inspetor remoto. O inspetor só responde quando a página já subiu.
 
+### 7.19 A página que congela depois de muito redimensionar
+
+No Glove: redimensionando a janela por um minuto com o YouTube tocando, uma pausa, e mais
+redimensionamento, o vídeo parou no último quadro (sem tela preta).
+
+**Reproduzido sem tela** (`seek/redim2.sh`: rajadas de 60 s de arrastos pela borda, 8 s de
+pausa entre elas). Na 3ª ou 4ª rajada a página para de mandar quadros, para sempre:
+- o `<video>` continua: o relógio anda, o som toca até acabar o que tinha, e o YouTube
+  segue no estado "tocando"; o número de quadros do vídeo não sobe mais;
+- o log traz, uma vez, "Failed to create EGL image for DMABufs with size 748x648", do
+  `AcceleratedSurface.cpp` do WebKit;
+- o processo da página não está travado: o laço principal dorme no `poll`.
+
+**O que acontece no motor** (lido no código do WebKit 2.54.3):
+- A cada tamanho novo, o `SwapChain` joga fora os buffers e cria os do tamanho novo.
+- Se a criação falha, o compositor desenha sem buffer, não manda quadro, e fica no estado
+  "em andamento" esperando o `frame done` de um quadro que não foi. Nada mais o tira de lá
+  (`ThreadedCompositor::frameComplete`).
+
+**Por que a criação falha.** Não é a memória da placa (740 MiB de 2 GB ocupados no momento
+da falha). É o processo da página sem descritores:
+- ele estava com **4095 de 4096** abertos, 4025 deles `sync_file` (cercas de GPU);
+- sem redimensionar, com o vídeo tocando, ficam uns 237, parados;
+- redimensionando, crescem 1,5 a 3 por tamanho novo, e não voltam: nem com o tempo, nem
+  trocando de aba, nem com a página parada;
+- o WebKitGTK vaza igual (176 → 207 no mesmo teste), e `__NV_DISABLE_EXPLICIT_SYNC=1` não
+  muda nada;
+- o WebKit destrói todo `EGLSync` que cria: contados com o gdb, 350 criados e 350
+  destruídos, nenhum vivo;
+- um programa isolado com o mesmo padrão (cercas de GL e nativas, alvos novos por dma-buf a
+  cada volta, nas plataformas surfaceless e GBM) não vaza.
+
+Ou seja, a cerca fica aberta dentro do driver da NVIDIA (580.196.07), em alguma situação
+que só a composição do WebKit cria. Isso foge do alcance da Jangada.
+
+**Por que no Glove é rápido:** o processo da página herda o limite de arquivos abertos da
+Jangada. Na sessão do Glove ele é **1024** (o rígido é 4096). Aqui os testes tinham 4096 e
+levavam uns 4 minutos de arrasto contínuo; com 1024, cerca de um minuto, como no Glove.
+
+**A correção** (o que dá para fazer da Jangada):
+1. **O limite de arquivos** (`main.rs`, os dois motores): a Jangada sobe o limite flexível
+   até o rígido (no máximo 65536) antes de qualquer processo do motor nascer, como o
+   Firefox e o Chromium. No Glove, de 1024 para 4096: quatro vezes mais redimensionamento
+   antes de esgotar. Teste: `o_limite_de_arquivos_sobe_ate_o_rigido`.
+2. **A vigia** (`gpu.rs`): se a página na tela não manda o quadro do tamanho novo e a
+   Jangada não segura nenhum quadro dela, um segundo depois do último redimensionamento a
+   Jangada emite um `buffer_rendered`. Para o WebKit, é o `frame done` que faltava, e o
+   motor tenta criar os buffers de novo. As próximas tentativas vêm com 2, 4 e 8 s. Uma
+   falha de passagem se resolve na primeira cutucada: medido, a página voltou a mandar
+   quadros e o vídeo seguiu.
+3. **O encerramento** (`gpu.rs`, `plataforma.rs`): se três cutucadas não trazem o quadro
+   (uns 15 s parada), o processo está sem descritores, e cutucar não adianta mais. A
+   Jangada encerra o processo da página. A aba vai para "A página parou de responder"
+   (o caminho de quando o processo cai), e Tentar de Novo a recarrega num processo novo.
+   Medido: o processo novo nasceu com 56 descritores, e o vídeo voltou.
+
+Testes: `a_vigia_cutuca_o_motor_que_nao_mandou_o_tamanho_novo` (os prazos, quem deve o
+quadro, a escala fracionária e a hora de encerrar).
+
+**Conferido sem tela, com o limite do Glove** (`prlimit --nofile=1024:4096`, 4 rajadas
+de 60 s):
+- a Jangada subiu o limite do processo da página para 4096;
+- a 1ª falha de passagem foi destravada pela vigia;
+- quando o processo esgotou, depois de uns 4 minutos de arrasto, a aba foi para a página
+  de erro, e Tentar de Novo trouxe o YouTube de volta.
+
+**O que não resolveu:** mandar ao motor um tamanho por vez (o próximo só depois do quadro
+do anterior). Os buffers criados caíram pela metade (1018 contra 1978), mas o vazamento
+não diminuiu: ele não acompanha o número de tamanhos. Saiu.
+
+**Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 36, WPE 76,
+glove-ui 18; clippy 51/44, sem piora.
+
+**Falta:**
+- conferir no Glove;
+- relatar o vazamento à NVIDIA e ao WebKit, com o programa de teste e os números daqui.
+
+  Enquanto isso, o arrasto contínuo por mais de uns 4 minutos ainda leva à página de erro,
+  no lugar do congelamento.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
    - a alça de redimensionar do canto (7.16);
    - o arrasto ainda pouco suave, e o vídeo preto depois de muitos redimensionamentos
      (7.16): os logs de lá;
+   - a página que congelava depois de muito redimensionar (7.19): agora ela não congela
+     mais; se o processo esgotar, vai para a página de erro;
    - a lista do `<select>`;
    - enviar arquivo (`<input type="file">`);
    - soltar e colar arquivos na página;
@@ -1220,7 +1310,7 @@ inspetor remoto. O inspetor só responde quando a página já subiu.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 54 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 55 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.104, 7.17) |
 | glove-ui `jangada/redimensionar` (no fork, **o submódulo**) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), no PR #4. Antes era o `f58cfbf`, sobre o `ec037d4` |
@@ -1278,7 +1368,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `a06251d`, `ab404ad` | O glove-ui no 0.2.104 do Fabio, com a faixa de redimensionar rebaseada (`5e0c2b5`, 7.17), e o `Cargo.lock` dele |
 | `482465c` | O PR da faixa de redimensionar aberto no repositório do Fabio (`fabioaacarneiro/glove-ui#4`, 7.17) |
 | `05a5bc8` | O vídeo do YouTube que parava ao avançar: a página vê mouse e teclado, e a língua do locale (7.18) |
-| (o seguinte) | A correção do 7.18 conferida no Glove |
+| `6edb376` | A correção do 7.18 conferida no Glove |
+| (o seguinte) | A página que congelava depois de muito redimensionar: o limite de arquivos, a vigia do quadro e o encerramento do processo esgotado (7.19) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1433,7 +1524,7 @@ Legenda:
 | Item | Estado | Observação |
 |---|---|---|
 | O que o glove-ui desenha sobre a área da página | **Parcial** | Fica embaixo da subsuperfície. O erro de carregamento vai numa faixa fora dela; listas e menus (superfícies próprias) ficam por cima |
-| Redimensionar | **Parcial** | A janela não tinha por onde ser redimensionada no WPE: no GTK é a margem do GTK, e o Glove 0.15.21 só dá a borda dele às janelas com a barra dele. A faixa de 5 pontos nas bordas do glove-ui (`f58cfbf`) resolve: conferida sem tela e no Glove em 2/12 (7.14). O quadro de antes não é mais esticado durante o arrasto (7.15, conferido no Glove). A alça do canto aparece no WPE (7.16). Faltam a fluidez do arrasto no Glove e o vídeo que fica preto depois de muitos redimensionamentos (o cache de GPU do WebKit enche a placa de 2 GB, 7.16) |
+| Redimensionar | **Parcial** | A janela não tinha por onde ser redimensionada no WPE: no GTK é a margem do GTK, e o Glove 0.15.21 só dá a borda dele às janelas com a barra dele. A faixa de 5 pontos nas bordas do glove-ui (`f58cfbf`) resolve: conferida sem tela e no Glove em 2/12 (7.14). O quadro de antes não é mais esticado durante o arrasto (7.15, conferido no Glove). A alça do canto aparece no WPE (7.16). Faltam a fluidez do arrasto no Glove e o vídeo que fica preto depois de muitos redimensionamentos (o cache de GPU do WebKit enche a placa de 2 GB, 7.16). A página que congelava depois de um minuto redimensionando (o processo dela sem descritores: o driver da NVIDIA deixa cercas abertas) agora é destravada, e o limite de arquivos sobe de 1024 para 4096 no Glove (7.19) |
 | Cursores | **Parcial** | Só "pointer"/"text" → `Hand`/`Text`; o resto vira seta (o glove-ui não tem mais formas) |
 | Teclado | **Pronto** | `Ui::raw_keys()`: keydown/keyup com keycode XKB, repetição, teclas mortas ("´" + "a" = "á"); atalhos da Jangada não chegam à página. A tecla solta leva o keysym com que desceu, e as apertadas sobem quando o teclado sai da página (7.1). Acentos e cedilha conferidos no Glove em 2/12 (7.14) |
 | Mouse e rolagem | **Feito** | Os botões pela numeração do WPE (1, 2, 3), e não o código do kernel: sem isso o WebKit não fazia `click` (7.2, conferido sem tela). Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar), também em cima da janelinha (conferido no Glove: a seleção na janelinha para ao soltar em cima da aba, 7.13); a página que o mouse deixa (a aba ou a janelinha) recebe a saída (7.12); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |

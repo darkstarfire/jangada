@@ -214,6 +214,9 @@ mod imp {
         pub quadro: RefCell<Option<Buffer>>,
         /// O cursor que a página pediu ("pointer", "text"…).
         pub cursor: RefCell<String>,
+        /// A página (o `WebView`) desta janela do motor, para a [`Gpu`] encerrar o processo
+        /// dela quando ele não desenha mais (`gpu::vigia`).
+        pub pagina: RefCell<Option<glib::WeakRef<wpe_webkit::WebView>>>,
     }
 
     #[glib::object_subclass]
@@ -439,9 +442,19 @@ impl GloveView {
         QUADRO_NOVO.set(true);
     }
 
-    /// Manda os quadros DMA-BUF desta página para a subsuperfície `id` de `gpu`.
-    pub fn usar_gpu(&self, gpu: Rc<Gpu>, id: u32) {
+    /// Manda os quadros DMA-BUF da página `pagina` para a subsuperfície `id` de `gpu`.
+    pub fn usar_gpu(&self, gpu: Rc<Gpu>, id: u32, pagina: &wpe_webkit::WebView) {
         *self.imp().gpu.borrow_mut() = Some((gpu, id));
+        *self.imp().pagina.borrow_mut() = Some(pagina.downgrade());
+    }
+
+    /// Encerra o processo da página: ela passa à página de erro da Jangada ("A página parou
+    /// de responder", com Tentar de Novo), que a recarrega num processo novo.
+    pub fn encerrar_pagina(&self) {
+        let pagina = self.imp().pagina.borrow().as_ref().and_then(|p| p.upgrade());
+        if let Some(p) = pagina {
+            wpe_webkit::WebViewExt::terminate_web_process(&p);
+        }
     }
 
     /// A ligação da GPU desta página e o número da subsuperfície dela.
