@@ -437,7 +437,8 @@ param num `compile_error!` do `main.rs`.
   página é encerrado e a aba vai para a página de erro (RELATORIO 7.19).
 - `main.rs`: o limite flexível de arquivos abertos sobe até o rígido (no máximo 65536)
   antes de o motor nascer. Os processos dele o herdam, e o driver da NVIDIA deixa cercas
-  `sync_file` abertas no processo da página a cada redimensionamento (RELATORIO 7.19).
+  `sync_file` abertas no processo da página a cada redimensionamento (RELATORIO 7.19,
+  `DRIVER-NVIDIA.md`).
 - `wpe/entrada.rs`: `ui::Input` → `wpe_platform::Event` (movimento, botões 1/2/3 com
   contagem de cliques, rolagem precisa, teclas especiais e texto digitado como keysyms),
   em pontos.

@@ -61,7 +61,8 @@ O resumo:
     redimensionamentos (7.16): a placa de 2 GB enche com o cache de GPU do WebKit, e a
     mesma mensagem pode ter sido o atestado (7.18);
   - o vazamento das cercas de GPU no redimensionamento (7.19) é do driver da NVIDIA 580
-    com o WebKit 2.54 (o WebKitGTK vaza igual): falta o relato a eles;
+    com o WebKit 2.54 (o WebKitGTK vaza igual): falta o relato a eles. As medidas, o
+    programa de teste e o rascunho do relato estão em `DRIVER-NVIDIA.md`;
   - o `<select>`, enviar arquivo e soltar arquivos na página;
   - o WebRTC e o ritmo dos quadros numa tela de mais de 60 Hz;
   - os pacotes;
@@ -1225,6 +1226,9 @@ da falha). É o processo da página sem descritores:
 Ou seja, a cerca fica aberta dentro do driver da NVIDIA (580.196.07), em alguma situação
 que só a composição do WebKit cria. Isso foge do alcance da Jangada.
 
+As medidas, o programa de teste (`driver-nvidia/cerca.c`), o rastreador do gdb
+(`driver-nvidia/rastro.py`) e o rascunho do relato à NVIDIA estão em `DRIVER-NVIDIA.md`.
+
 **Por que no Glove é rápido:** o processo da página herda o limite de arquivos abertos da
 Jangada. Na sessão do Glove ele é **1024** (o rígido é 4096). Aqui os testes tinham 4096 e
 levavam uns 4 minutos de arrasto contínuo; com 1024, cerca de um minuto, como no Glove.
@@ -1265,7 +1269,8 @@ glove-ui 18; clippy 51/44, sem piora.
 
 **Falta:**
 - conferir no Glove;
-- relatar o vazamento à NVIDIA e ao WebKit, com o programa de teste e os números daqui.
+- relatar o vazamento à NVIDIA e ao WebKit, com o programa de teste e os números daqui
+  (o rascunho está em `DRIVER-NVIDIA.md`).
 
   Enquanto isso, o arrasto contínuo por mais de uns 4 minutos ainda leva à página de erro,
   no lugar do congelamento.
@@ -1310,7 +1315,7 @@ glove-ui 18; clippy 51/44, sem piora.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 55 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 56 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.104, 7.17) |
 | glove-ui `jangada/redimensionar` (no fork, **o submódulo**) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), no PR #4. Antes era o `f58cfbf`, sobre o `ec037d4` |
@@ -1369,7 +1374,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `482465c` | O PR da faixa de redimensionar aberto no repositório do Fabio (`fabioaacarneiro/glove-ui#4`, 7.17) |
 | `05a5bc8` | O vídeo do YouTube que parava ao avançar: a página vê mouse e teclado, e a língua do locale (7.18) |
 | `6edb376` | A correção do 7.18 conferida no Glove |
-| (o seguinte) | A página que congelava depois de muito redimensionar: o limite de arquivos, a vigia do quadro e o encerramento do processo esgotado (7.19) |
+| `4e5412b` | A página que congelava depois de muito redimensionar: o limite de arquivos, a vigia do quadro e o encerramento do processo esgotado (7.19) |
+| (o seguinte) | O vazamento de cercas do driver da NVIDIA documentado, com o programa de teste e o rascunho do relato (`DRIVER-NVIDIA.md`) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
