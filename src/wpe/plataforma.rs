@@ -114,7 +114,16 @@ mod imp {
         }
     }
 
-    impl ObjectImpl for GloveDisplay {}
+    impl ObjectImpl for GloveDisplay {
+        fn constructed(&self) {
+            self.parent_constructed();
+            // O que a janela entrega à página: mouse e teclado (o glove-ui não passa toque).
+            // Sem isto o motor diz à página que não há nenhum (`pointer: none`, `hover:
+            // none`), o retrato de um navegador automatizado: o YouTube negava o atestado
+            // (BotGuard) e o vídeo parava ao avançar (RELATORIO-PARIDADE-WPE 7.18).
+            wpe_platform::DisplayExt::set_available_input_devices(&*self.obj(), super::DISPOSITIVOS);
+        }
+    }
 
     impl wpe_platform::DisplayImpl for GloveDisplay {
         fn create_view(&self) -> &View {
@@ -358,6 +367,11 @@ pub fn ms() -> u128 {
     INICIO.get_or_init(std::time::Instant::now).elapsed().as_millis()
 }
 
+/// Os dispositivos de entrada que a página vê (as media queries `pointer`, `hover` e
+/// `any-pointer`): os que a janela do glove-ui repassa ao motor (`entrada.rs`).
+const DISPOSITIVOS: wpe_platform::AvailableInputDevices =
+    wpe_platform::AvailableInputDevices::MOUSE.union(wpe_platform::AvailableInputDevices::KEYBOARD);
+
 impl GloveDisplay {
     pub fn new() -> Self {
         glib::Object::new()
@@ -474,3 +488,19 @@ fn para_pixmap(buffer: &Buffer) -> Option<Pixmap> {
     Some(pm)
 }
 
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use wpe_platform::DisplayExt;
+    use wpe_platform::AvailableInputDevices;
+
+    /// A página vê o mouse e o teclado da janela (sem eles: `pointer: none`, `hover: none`,
+    /// e o YouTube negava o atestado e parava o vídeo no avanço) e não vê toque.
+    #[test]
+    fn a_pagina_ve_mouse_e_teclado() {
+        let d = GloveDisplay::new();
+        let disp = d.available_input_devices();
+        assert!(disp.contains(AvailableInputDevices::MOUSE | AvailableInputDevices::KEYBOARD));
+        assert!(!disp.contains(AvailableInputDevices::TOUCHSCREEN));
+    }
+}

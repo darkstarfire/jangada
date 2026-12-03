@@ -401,6 +401,14 @@ param num `compile_error!` do `main.rs`.
     com o mouse até ele subir (a captura implícita do Wayland), mesmo que ele passe para a
     janelinha; a página que o mouse deixa recebe a saída (`PointerLeave`) e o fim da
     rolagem do touchpad (`Entrada::alvo_do_mouse`, RELATORIO-PARIDADE-WPE.md, 7.12).
+    A `GloveDisplay` anuncia ao motor o mouse e o teclado
+    (`wpe_display_set_available_input_devices`). Sem isso, a página via `pointer: none` e
+    `hover: none`, como num navegador automatizado, e o YouTube negava o atestado do
+    BotGuard: o vídeo parava ao avançar (RELATORIO-PARIDADE-WPE.md, 7.18).
+  - a língua das páginas (`navigator.language`, `Accept-Language`): a do locale (`LC_ALL`,
+    `LC_CTYPE`, `LANG`), por `webkit_web_context_set_preferred_languages`
+    (`motor_wpe::idioma_das_paginas`). O WebKitGTK a tira do `setlocale` que o `gtk_init`
+    faz; no WPE ninguém o faz, e as páginas viam `en-US`.
   - a área de transferência é a do glove-ui (o WPE não tem uma sem `WPEClipboard`): Ctrl+C
     e Ctrl+X leem a seleção por script e vão para `ui.copy`; Ctrl+V pede
     `ui.request_paste_files` e entrega à página texto (o evento `paste` com

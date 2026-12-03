@@ -421,6 +421,10 @@ pub fn iniciar(privada: bool, dados: &Path, aj: &crate::ajustes::Ajustes) {
         ctx.set_cache_model(wk::CacheModel::WebBrowser);
         ctx.set_spell_checking_enabled(true);
         ctx.set_spell_checking_languages(&["pt_BR", "en_US"]);
+        #[cfg(feature = "motor-wpe")]
+        if let Some(l) = crate::motor_wpe::idioma_das_paginas() {
+            ctx.set_preferred_languages(&[&l]);
+        }
     }
     let ajustes = Settings::new();
     let gpu = std::env::var_os("JANGADA_NO_GPU").is_none() && aj.placa_de_video;

@@ -427,6 +427,21 @@ thread_local! {
     static INSPETOR: Cell<Option<u16>> = const { Cell::new(None) };
 }
 
+/// A língua das páginas (`navigator.language`, `Accept-Language`): a do locale, como o
+/// WebKitGTK (o `gtk_init` chama `setlocale`, e o WebKit lê o `LC_CTYPE`). No WPE ninguém
+/// chama, o locale fica "C" e as páginas viam `en-US` (o YouTube em inglês).
+pub fn idioma_das_paginas() -> Option<String> {
+    idioma_do_locale(|v| std::env::var(v).ok())
+}
+
+/// A língua pelo ambiente, na ordem do `setlocale(LC_CTYPE, "")`: `LC_ALL`, `LC_CTYPE`,
+/// `LANG` ("pt_BR.UTF-8" → "pt-BR"). `None` no locale "C" (fica o padrão do motor).
+fn idioma_do_locale(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let valor = ["LC_ALL", "LC_CTYPE", "LANG"].into_iter().filter_map(var).find(|s| !s.is_empty())?;
+    let base = valor.split(['.', '@']).next().unwrap_or("");
+    (!base.is_empty() && base != "C" && base != "POSIX").then(|| base.replace('_', "-"))
+}
+
 /// Antes de o motor subir (só no começo do `main`, sem outras threads): com as Ferramentas
 /// do Desenvolvedor ligadas, o inspetor do motor fica num servidor HTTP só deste computador
 /// (o WPE não abre o inspetor numa janela). `porta`: a do `--debug`, ou uma livre.
@@ -1023,7 +1038,20 @@ pub fn girar_glib() {
 
 #[cfg(test)]
 mod testes {
-    use super::{fecha_a_janelinha, furo_e_sobras, guardar_atras, redimensionar_pagina, Guardados, Rect};
+    use super::{fecha_a_janelinha, furo_e_sobras, guardar_atras, idioma_do_locale, redimensionar_pagina, Guardados, Rect};
+
+    #[test]
+    fn a_lingua_das_paginas_vem_do_locale() {
+        let amb = |pares: &'static [(&'static str, &'static str)]| move |v: &str| pares.iter().find(|(n, _)| *n == v).map(|(_, x)| x.to_string());
+        assert_eq!(idioma_do_locale(amb(&[("LANG", "pt_BR.UTF-8")])).as_deref(), Some("pt-BR"));
+        // LC_ALL vence; o LC_MESSAGES não conta (o WebKit lê o LC_CTYPE).
+        assert_eq!(idioma_do_locale(amb(&[("LC_ALL", "es_ES@euro"), ("LANG", "pt_BR.UTF-8")])).as_deref(), Some("es-ES"));
+        assert_eq!(idioma_do_locale(amb(&[("LC_MESSAGES", "de_DE"), ("LC_CTYPE", "fr_FR.UTF-8")])).as_deref(), Some("fr-FR"));
+        // Vazio passa para a próxima; "C" e nada: o padrão do motor.
+        assert_eq!(idioma_do_locale(amb(&[("LC_ALL", ""), ("LANG", "en_GB")])).as_deref(), Some("en-GB"));
+        assert_eq!(idioma_do_locale(amb(&[("LANG", "C.UTF-8")])), None);
+        assert_eq!(idioma_do_locale(amb(&[])), None);
+    }
 
     #[test]
     fn a_aba_de_tras_guarda_o_quadro() {

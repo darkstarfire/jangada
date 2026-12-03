@@ -48,10 +48,12 @@ O resumo:
   no Glove em 2/12. O submódulo voltou ao fork até o Fabio mesclar o PR dela. O arrasto
   parecia "elástico": o quadro de antes era esticado até o tamanho novo. Agora ele fica no
   tamanho dele (7.15), o que o Glove confirmou. A alça de redimensionar do canto voltou no
-  WPE (7.16).
+  WPE (7.16). O vídeo do YouTube que parava ao avançar ("Something went wrong") era o
+  atestado do BotGuard negado: a página não via mouse; corrigido (7.18).
 - **Falta:**
   - o arrasto ainda não é suave no Glove, e o vídeo do YouTube fica preto depois de muitos
-    redimensionamentos (7.16): a placa de 2 GB enche com o cache de GPU do WebKit;
+    redimensionamentos (7.16): a placa de 2 GB enche com o cache de GPU do WebKit, e a
+    mesma mensagem pode ter sido o atestado (7.18);
   - o `<select>`, enviar arquivo e soltar arquivos na página;
   - o WebRTC e o ritmo dos quadros numa tela de mais de 60 Hz;
   - os pacotes;
@@ -1104,11 +1106,86 @@ glove-ui 18; clippy 51/44, sem piora.
 Está em inglês, com a assinatura disfarçada e o commit no e-mail privado do GitHub. O GitHub
 o dá como mesclável. O clippy do glove-ui fica em 35 avisos, igual ao `main`.
 
+### 7.18 O vídeo do YouTube que para ao avançar: "Something went wrong"
+
+No Glove, ao avançar a linha do tempo de um vídeo do YouTube no WPE, o vídeo parava e a
+área ficava escura com uma mensagem. No WebKitGTK não acontecia.
+
+**Reproduzido sem tela** (labwc, `wayland-2`), com o Big Buck Bunny (`aqz-KE-bpKQ`):
+- play e, 8 s depois, a tecla `5` do YouTube (salta para 50%): o quadro congela, o círculo
+  de carregando fica, e uns 20 s depois vem "Something went wrong. Refresh or try again
+  later."
+- No WPE, falhou em cerca de metade das rodadas. No GTK, passou nas 5 rodadas.
+- As variáveis do caminho do vídeo não mudam nada: `WEBKIT_GST_DISABLE_GL_SINK=1`,
+  `WEBKIT_GST_DMABUF_SINK_DISABLED=1`, `JANGADA_WPE_SHM=1` e `JANGADA_NO_GPU=1` falharam
+  também, em parte das rodadas.
+
+**O que o log e o inspetor mostraram:**
+- O GStreamer recebe o seek (`seekToTarget`) e fica esperando dados; nenhum append no
+  `SourceBuffer` depois dele. A rede da máquina não recebe nada até o erro. Não é o player
+  do WebKit nem a GPU.
+- Pelo inspetor remoto (`--debug`), o `<video>` fica em `seeking=true`, `readyState=1`, com
+  o buffer parado antes do salto. A página está visível e com foco.
+- Os pedidos de mídia saem (POST `videoplayback`, SABR, a cada 3 s, resposta 200), mas a
+  resposta tem só ~107 bytes. Lida no formato UMP, ela traz a parte 58
+  (`STREAM_PROTECTION_STATUS`) com o estado **3, ATTESTATION_REQUIRED**. Nas rodadas boas, o
+  estado é 1 (OK) e vêm megabytes de mídia.
+- O YouTube entrega o começo do vídeo sem atestado (os primeiros ~40 a 60 s). Para o resto
+  ele pede o atestado do BotGuard (o "PO token"), que o script da página calcula olhando o
+  navegador. Sem ele, o player desiste.
+
+**A causa: a página não via mouse nenhum.** A comparação do que a página vê nos dois
+motores (o mesmo WebKit 2.54.3 e o mesmo GStreamer 1.28.9) achou:
+
+| | WPE | GTK |
+|---|---|---|
+| `(pointer:fine)`, `(hover:hover)` | **falso** | verdadeiro |
+| `navigator.language` | `en-US` | `pt-BR` |
+| `RTCPeerConnection` | não existe | existe |
+| O resto (user agent, tela, WebGL, WebAssembly, fuso, velocidade do JS) | igual | igual |
+
+Sem `pointer` nem `hover` a página parece um navegador automatizado. O motor tira isso da
+plataforma (`wpe_display_get_available_input_devices`), e a `GloveDisplay` não anunciava
+nada.
+
+**Correções:**
+- `wpe/plataforma.rs`: a `GloveDisplay` anuncia mouse e teclado ao nascer (o que a janela
+  repassa à página; o glove-ui não passa toque). Teste: `a_pagina_ve_mouse_e_teclado`.
+- `motor.rs` e `motor_wpe.rs`: a língua das páginas vem do locale (`LC_ALL`, `LC_CTYPE`,
+  `LANG`), como no WebKitGTK, cujo `gtk_init` chama `setlocale`. No WPE ninguém chamava, e
+  as páginas viam `en-US`, com o YouTube em inglês. Teste:
+  `a_lingua_das_paginas_vem_do_locale`.
+
+**Depois:** 9 rodadas válidas do mesmo teste (uma décima não conectou o inspetor), **0
+falhas**, todas com o estado de proteção 1 (OK). Antes, cerca de metade falhava. A página
+vê `(pointer:fine)` e `(hover:hover)` verdadeiros, e `navigator.language` é `pt-BR`.
+
+**Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 35, WPE 74,
+glove-ui 18; clippy 51/44, sem piora.
+
+**Provável também no 7.16:** o "Something went wrong" depois de muitos redimensionamentos
+vinha com o vídeo tocando por mais de um minuto, ou seja, já além do trecho sem atestado. A
+mensagem é a mesma. É provável que fosse esta causa, mais do que a memória da placa (que
+continua medida lá). Falta conferir no Glove.
+
+**O WebRTC** (`RTCPeerConnection`) não existe no WPE desta máquina: o motor foi compilado
+sem ele. Fica com o item do pacote (decidir `-DENABLE_WEB_RTC=ON`).
+
+**Para conferir no Glove, se voltar a acontecer:**
+- abrir a Jangada com `JANGADA_WPE_DEBUG=1 GST_DEBUG=2,webkitmseplayer:4` e a saída num
+  arquivo, avançar o vídeo e fotografar a mensagem;
+- com `--debug 9333`, `http://127.0.0.1:9333` mostra o inspetor da página; na aba Rede, a
+  resposta curta dos `videoplayback` depois do salto diz se é o atestado de novo.
+
+**Os testes sem tela** ganharam um teclado virtual (`wlctl tecla CÓDIGO`) e uma sonda pelo
+inspetor remoto. O inspetor só responde quando a página já subiu.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
    - a alça de redimensionar do canto (7.16);
    - o arrasto ainda pouco suave, e o vídeo preto depois de muitos redimensionamentos
      (7.16): os logs de lá;
+   - avançar o vídeo do YouTube depois da correção do atestado (7.18);
    - a lista do `<select>`;
    - enviar arquivo (`<input type="file">`);
    - soltar e colar arquivos na página;
@@ -1141,7 +1218,7 @@ o dá como mesclável. O clippy do glove-ui fica em 35 avisos, igual ao `main`.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 52 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 53 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.104, 7.17) |
 | glove-ui `jangada/redimensionar` (no fork, **o submódulo**) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), no PR #4. Antes era o `f58cfbf`, sobre o `ec037d4` |
@@ -1197,7 +1274,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `3a74de1` | O redimensionamento sem o efeito elástico: o quadro no tamanho dele e o fundo no que ele não cobre (7.15) |
 | `33786a1` | A alça de redimensionar do canto no WPE; o vídeo preto e o arrasto pouco suave medidos (7.16) |
 | `a06251d`, `ab404ad` | O glove-ui no 0.2.104 do Fabio, com a faixa de redimensionar rebaseada (`5e0c2b5`, 7.17), e o `Cargo.lock` dele |
-| (o seguinte) | O PR da faixa de redimensionar aberto no repositório do Fabio (`fabioaacarneiro/glove-ui#4`, 7.17) |
+| `482465c` | O PR da faixa de redimensionar aberto no repositório do Fabio (`fabioaacarneiro/glove-ui#4`, 7.17) |
+| (o seguinte) | O vídeo do YouTube que parava ao avançar: a página vê mouse e teclado, e a língua do locale (7.18) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1343,7 +1421,7 @@ Legenda:
 | Apagar dados de navegação | **Feito** | Pela ffi (o `clear` da crate não faz nada) |
 | Copiar imagem | **Feito** | `ui.copy_files`: o glove-ui oferece PNG e o arquivo |
 | Área de transferência da página (Ctrl+C/V no site) | **Pronto** | Copiar e Recortar pelo motor, em qualquer frame (também num iframe de outro site), por uma `WPEClipboard` da display; `execCommand('copy')` e `navigator.clipboard` chegam ao sistema; colar texto e arquivos pelo glove-ui (7.4). Seleção, copiar e colar conferidos no Glove em 2/12 (7.14) |
-| Vídeo | **Pronto** | O YouTube toca; em Full HD (1080p) conferido no Glove em 2/12 (7.14). Medido sem tela: 47% de CPU no `WPEWebProcess` |
+| Vídeo | **Pronto** | O YouTube toca; em Full HD (1080p) conferido no Glove em 2/12 (7.14). Medido sem tela: 47% de CPU no `WPEWebProcess`. Avançar o vídeo parava por atestado negado (a página não via mouse), corrigido em 7.18 |
 | Áudio, WebRTC, MSE, EME | **Em aberto** | GStreamer ligado ao `libWPEWebKit`; não testados |
 | Corretor ortográfico (pt_BR, en_US) | **Feito** | O WPE do sistema liga o `enchant-2` |
 
