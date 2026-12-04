@@ -23,7 +23,7 @@ prontos (`WPEBuffer`). Com isso a página entra na janela Wayland do glove-ui se
 | Crate | Versão | Para quê |
 |---|---|---|
 | `webkit6` | 0.6 (feature `v2_42`) | WebKitGTK 6.0: `WebView`, `NetworkSession`, `Settings`, `UserContentManager`… |
-| `glove-ui` (feature `gtk`) | 0.2.104 (submódulo `ui/`) | a janela GTK 4 com o desenho do Glove e o `NativeHost` |
+| `glove-ui` (feature `gtk`) | 0.2.105 (submódulo `ui/`) | a janela GTK 4 com o desenho do Glove e o `NativeHost` |
 | `gtk4` 0.11 / `glib` 0.22.11 / `gio` 0.22.11 | (do glove-ui e do webkit6) | ciclo de eventos, `gdk::Texture`, controladores, impressão |
 | `soup` (via `webkit6::soup`) | 3.x | `Cookie` e `SameSitePolicy` na importação de cookies |
 
@@ -131,7 +131,7 @@ Contagem das referências diretas (`grep`):
 - `extensoes.rs`, `chaveiro.rs` (zbus/Secret Service), `importar.rs`, `torrent.rs`
   (librqbit num processo à parte), `inicio.rs`: **independentes do motor**.
 
-### 1.4 O glove-ui (submódulo `ui/`, v0.2.104)
+### 1.4 O glove-ui (submódulo `ui/`, v0.2.105)
 
 Desde o 0.2.90 o glove-ui põe os blocos das camadas de rolagem em subsuperfícies dele
 (`GLOVE_NO_GPU_LAYERS=1` desliga) e, desde o 0.2.93, pinta a janela pela placa com
@@ -143,7 +143,7 @@ A janela da Jangada desenha a própria moldura. No WPE, a alça de redimensionar
 aparece no canto de baixo à direita, por cima da página, e o clique nela não vai para a
 página (`entrada::no_puxador`); no GTK ela fica escondida. No backend Wayland, a janela
 também se redimensiona por uma faixa de 5 pontos dentro das bordas, que o glove-ui dá às janelas com decoração do
-cliente (`resize_edge`, na branch `jangada/redimensionar` do fork, até o PR ser mesclado).
+cliente (`resize_edge`, no `main` do Fabio desde o PR #4).
 No GTK, é a margem invisível do GTK. O Glove 0.15.41 ou mais novo também dá uma borda dele
 logo fora da janela (RELATORIO-PARIDADE-WPE.md, 7.14).
 

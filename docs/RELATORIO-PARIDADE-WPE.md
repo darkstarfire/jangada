@@ -1,6 +1,6 @@
 # Jangada → WPE WebKit: progresso e lacunas para a paridade
 
-Relatório da branch `jangada-WPEWebKit` (antes `port/wpe-webkit-glove-ui-fork`), atualizado em 2 de dezembro de 2026
+Relatório da branch `jangada-WPEWebKit` (antes `port/wpe-webkit-glove-ui-fork`), atualizado em 4 de dezembro de 2026
 depois das fases 0 a 6, dos testes com a tela (7.1 a 7.6), da auditoria do código (7.12),
 da sincronização do glove-ui com o upstream (7.13) e do redimensionamento da janela (7.14). Complementa o
 `docs/PORTE-WPE.md`. A auditoria original (antes das fases) está no histórico do Git, no
@@ -45,7 +45,8 @@ O resumo:
   - o vídeo em Full HD (1080p).
 - **O redimensionamento da janela** (7.14, 7.15): no WPE a janela não tinha por onde ser
   redimensionada. A correção é uma faixa de redimensionar nas bordas, no glove-ui, conferida
-  no Glove em 2/12. O submódulo voltou ao fork até o Fabio mesclar o PR dela. O arrasto
+  no Glove em 2/12. O Fabio a mesclou (PR #4), e o submódulo voltou ao `main` dele, no
+  0.2.105 (7.20). O arrasto
   parecia "elástico": o quadro de antes era esticado até o tamanho novo. Agora ele fica no
   tamanho dele (7.15), o que o Glove confirmou. A alça de redimensionar do canto voltou no
   WPE (7.16). O vídeo do YouTube que parava ao avançar ("Something went wrong") era o
@@ -1275,6 +1276,24 @@ glove-ui 18; clippy 51/44, sem piora.
   Enquanto isso, o arrasto contínuo por mais de uns 4 minutos ainda leva à página de erro,
   no lugar do congelamento.
 
+### 7.20 O submódulo de volta ao `main` do Fabio (0.2.105)
+
+O Fabio mesclou o PR #4 (a faixa de redimensionar, `5e0c2b5`) em 3/12, no merge `ede31b8`,
+e lançou o 0.2.105 por cima:
+
+| Versão | Commit | O quê |
+|---|---|---|
+| (merge do PR #4) | `ede31b8` | A faixa de redimensionar nas bordas da janela que desenha a própria moldura |
+| 0.2.105 | `e81c0b1`, `512b3cf` | O formato no painel de salvar, que troca a extensão do nome (`filebrowser.rs`) |
+
+Nada do 0.2.105 toca o backend Wayland nem o redimensionamento. O `.gitmodules` voltou ao
+`fabioaacarneiro/glove-ui`, branch `main`, e o submódulo está no `512b3cf`. O `Cargo.lock`
+acompanha as crates do glove-ui no 0.2.105. A branch `jangada/redimensionar` do fork não é
+mais usada.
+
+**Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 36, WPE 76,
+glove-ui 18; clippy 51/44, sem piora.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
    - a alça de redimensionar do canto (7.16);
@@ -1302,9 +1321,7 @@ glove-ui 18; clippy 51/44, sem piora.
    de mais de 60 Hz (a troca de abas, 7.9, já foi conferida no Glove em 2/12, 7.13); a sincronização explícita quando o Glove tiver o protocolo.
 4. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
    leitura do buffer pela GPU (EGL) no lugar do `gbm_bo_map`.
-5. O PR da faixa de redimensionar (`fabioaacarneiro/glove-ui#4`, o `5e0c2b5`) está aberto.
-   Depois de mesclado, o `.gitmodules` volta ao `main` do Fabio (7.14, 7.17).
-6. Os pacotes com o motor WPE (7.11):
+5. Os pacotes com o motor WPE (7.11):
    - a compilação inteira do motor WPE, pelo job manual `slackware` do `wpe.yml` (aqui só
      foi até o CMake);
    - o motor junto no `.deb`/`.rpm` para o Debian trixie, o Ubuntu e o Fedora, que não
@@ -1315,11 +1332,11 @@ glove-ui 18; clippy 51/44, sem piora.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 56 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 57 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
-| glove-ui `main` (no fork) | `ce4a1c6`, igual ao `main` do `fabioaacarneiro/glove-ui` (0.2.104, 7.17) |
-| glove-ui `jangada/redimensionar` (no fork, **o submódulo**) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), no PR #4. Antes era o `f58cfbf`, sobre o `ec037d4` |
-| glove-ui `main` do `fabioaacarneiro/glove-ui` | `ce4a1c6` (0.2.104, 7.17). Antes, `ec037d4`, o merge do PR #3: o 0.2.101 com os 6 commits do porte em inglês (`aab194a` a `07e70c8`) |
+| glove-ui `main` (no fork) | `ce4a1c6` (0.2.104, 7.17); o `main` do Fabio já está à frente |
+| glove-ui `jangada/redimensionar` (no fork) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), mesclada pelo PR #4; não é mais usada (7.20) |
+| glove-ui `main` do `fabioaacarneiro/glove-ui` (**o submódulo**) | `512b3cf` (0.2.105, com o merge `ede31b8` do PR #4, 7.20). Antes, `ce4a1c6` (0.2.104, 7.17) e `ec037d4`, o merge do PR #3: o 0.2.101 com os 6 commits do porte em inglês (`aab194a` a `07e70c8`) |
 | glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `0caa427`, o que o submódulo apontava até 2/12: 6 commits rebaseados sobre o 0.2.101 do upstream (7.13). `2b2a99b` (`Ui::wayland()`, `App::events_dispatched`), `26ecd8c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `43e9466` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `f47b5dd` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `1087acf` (`glove_menu_socket()`), `0caa427` (`Ui::screen()`). Os de antes do rebase (`6608a3a` a `118f92f`, sobre o 0.2.84), para que os commits antigos da Jangada achem o submódulo, ficam na tag `jangada-wpe-sobre-0.2.84` do fork |
 
 Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
@@ -1375,7 +1392,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `05a5bc8` | O vídeo do YouTube que parava ao avançar: a página vê mouse e teclado, e a língua do locale (7.18) |
 | `6edb376` | A correção do 7.18 conferida no Glove |
 | `4e5412b` | A página que congelava depois de muito redimensionar: o limite de arquivos, a vigia do quadro e o encerramento do processo esgotado (7.19) |
-| (o seguinte) | O vazamento de cercas do driver da NVIDIA documentado, com o programa de teste e o rascunho do relato (`DRIVER-NVIDIA.md`) |
+| `f55c4b3` | O vazamento de cercas do driver da NVIDIA documentado, com o programa de teste e o rascunho do relato (`DRIVER-NVIDIA.md`) |
+| (o seguinte) | O submódulo de volta ao `main` do Fabio, no 0.2.105, depois do PR #4 mesclado (7.20) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1555,7 +1573,7 @@ Legenda:
 | Workflows do GitHub | **Pronto** | `wpe.yml`: compilar, testar e o clippy no Arch; a WPE Platform nas distribuições; o pacote do Slackware à mão. Verde no GitHub (run 46747703141). Clippy do WPE: 44 avisos, nenhum nos arquivos do porte (7.12) |
 | WPE das distribuições | **Conferido** | Com a WPE Platform: Arch (2.54.3) e Debian sid (2.54.4). Sem: Debian trixie (2.48.3), Ubuntu 26.04 e Fedora 44 (sem pacote) |
 | `bwrap` do WPE do sistema | **Pronto** | Recompilado com `-DBWRAP_EXECUTABLE=/usr/bin/bwrap` e instalado em 1º/12: a biblioteca grava `/usr/bin/bwrap` e não depende mais do `/usr/local/bin/bwrap` (que ainda existe e pode sair). O pacote Slackware da Jangada desliga o sandbox, então não precisa |
-| Submódulo no GitHub | **Parcial** | O PR #3 foi mesclado (7.13), mas a faixa de redimensionar (`5e0c2b5`, sobre o 0.2.104) ainda só está no fork: o submódulo aponta para a branch `jangada/redimensionar` do `darkstarfire/glove-ui` até o PR dela (#4, aberto em 2/12) ser mesclado (7.14, 7.17) |
+| Submódulo no GitHub | **Feito** | Os PRs #3 (7.13) e #4 (a faixa de redimensionar, 7.17) foram mesclados; o submódulo aponta para o `main` do `fabioaacarneiro/glove-ui`, no 0.2.105 (7.20) |
 
 ## 5. O plano das fases
 
