@@ -440,8 +440,8 @@ param num `compile_error!` do `main.rs`.
   `sync_file` abertas no processo da página a cada redimensionamento (RELATORIO 7.19,
   `DRIVER-NVIDIA.md`).
 - `wpe/entrada.rs`: `ui::Input` → `wpe_platform::Event` (movimento, botões 1/2/3 com
-  contagem de cliques, rolagem precisa, teclas especiais e texto digitado como keysyms),
-  em pontos.
+  contagem de cliques, a roda em degraus e o touchpad em pixels, teclas especiais e texto
+  digitado como keysyms), em pontos.
 
 ### 3.3 O ciclo de eventos
 
@@ -464,7 +464,11 @@ CPU em 8 s (a batida antiga, 8 ms carregando e 33 ms parada, gastava 4).
 A entrada (`wpe/entrada.rs`): as teclas cruas do glove-ui (`Ui::raw_keys`) viram
 keydown/keyup com o keycode do XKB (evdev + 8, como a plataforma Wayland do WPE) e o
 keysym; a repetição vira keydown repetido; com tecla morta, vai o caractere composto. A
-rolagem do touchpad vai como `InputSource::Touchpad`. Faltam: IME (o Glove não tem
+rolagem do touchpad vai como `InputSource::Touchpad`, em pixels (deltas precisos). A roda
+vai em degraus, sem deltas precisos (`Ui::wheel_steps_in`, do `axis_value120` ou do
+`axis_discrete`), como na plataforma Wayland do WPE: o WebKit anima cada degrau (a rolagem
+suave). Em pixels, ele aplicava cada salto de uma vez, e a página andava aos trancos
+(RELATORIO 7.21). Faltam: IME (o Glove não tem
 `zwp_text_input_v3`) e toque (o glove-ui não trata `wl_touch`).
 
 ### 3.4 O caminho da GPU (DMA-BUF)

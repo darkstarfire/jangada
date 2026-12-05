@@ -57,6 +57,10 @@ O resumo:
   compositor do motor quando ele não manda o quadro do tamanho novo e, se o processo
   esgotar mesmo assim, o encerra: a aba vai para "A página parou de responder" e Tentar de
   Novo a recarrega (7.19).
+- **A fluidez em páginas pesadas** (7.21): a auditoria dos rasgos (a cerca, os buffers, o
+  SHM) não achou defeito, e a rolagem de uma página com 13 mil elementos manteve 58
+  quadros/s. A roda do mouse andava aos trancos (ia como pixels precisos, sem a animação do
+  WebKit: 49% dos quadros parados); agora vai em degraus, como no WPE, e anda a cada quadro.
 - **Falta:**
   - o arrasto ainda não é suave no Glove, e o vídeo do YouTube fica preto depois de muitos
     redimensionamentos (7.16): a placa de 2 GB enche com o cache de GPU do WebKit, e a
@@ -1294,6 +1298,109 @@ mais usada.
 **Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 36, WPE 76,
 glove-ui 18; clippy 51/44, sem piora.
 
+### 7.21 A fluidez da rolagem em páginas pesadas (feeds e comentários) e os rasgos
+
+O pedido: auditar os engasgos (quadros perdidos, atraso da entrada) e os rasgos (buffer
+trocado antes da hora) do porte ao rolar páginas pesadas, com feed infinito e centenas de
+comentários.
+
+**Como foi medido.** Uma página sintética e pesada, servida da máquina (sem rede, igual em
+toda medição):
+- 600 comentários com respostas (uns 13 mil elementos);
+- avatares em degradê, sombras, ícones SVG e miniaturas;
+- um cabeçalho fixo com `backdrop-filter`, uma animação CSS contínua;
+- a rolagem infinita (`IntersectionObserver`) e um ouvinte de `scroll` que lê o layout.
+
+A própria página mede, no `requestAnimationFrame`, o intervalo entre quadros e quanto a
+rolagem andou em cada quadro. A Jangada mede o ritmo dos quadros entregues ao compositor
+(`JANGADA_WPE_DEBUG`). O roteiro, no labwc sem tela (`wayland-2`), com o mouse virtual:
+- 16 s de roda a 25 cliques/s;
+- 4 s de rajada a 100 cliques/s;
+- 3 gestos de touchpad.
+
+**O que a auditoria conferiu, sem defeito:**
+- **A cerca de renderização.** A `GloveDisplay` não pede sincronização explícita
+  (`use_explicit_sync`). Por isso o processo da interface do WebKit
+  (`AcceleratedBackingStore::frame`) espera a cerca do quadro, sem bloquear, antes de
+  entregá-lo à Jangada. Um quadro só chega à subsuperfície com a placa já tendo terminado
+  de desenhá-lo: o compositor nunca lê um quadro pela metade. O `take_rendering_fence` da
+  Jangada fica só por garantia.
+- **O ciclo de vida dos buffers.** Um buffer só volta ao motor (`buffer_released`) no
+  `wl_buffer.release` do compositor; até lá o motor desenha nos outros da cadeia dele. O
+  próximo quadro só é pedido (`buffer_rendered`) no `frame` do compositor, então há no
+  máximo um quadro em voo. Cada quadro vai com o próprio dano (`damage_buffer`), o buffer e
+  o recorte num `commit` só (atômico). Não há caminho de escrita num buffer que o
+  compositor ainda mostra.
+- **O caminho SHM/CPU.** Os pixels são copiados para um `Pixmap` antes de o buffer voltar
+  ao motor; a janela desenha a cópia. Sem escrita concorrente.
+- **O ritmo** (`ritmo.rs`). A thread `jangada-ritmo` segura o `Mutex` só para ler o estado.
+  A thread principal só o toca no ligar e no desligar. A fase vem do `frame` do compositor
+  por atômicos. Um tique atrasado não vira rajada (`proximo_tique`).
+- **O laço da GLib** (`LacoGlib`). Cada aviso do `poll` despacha as fontes prontas da
+  maior prioridade, como a GLib manda. Os eventos do Wayland (o `frame` e o `release` da
+  página) vêm pelo calloop, fora da GLib, sem disputar com ela.
+- **`JANGADA_SYNC_SCROLL` e os recursos do motor:** os mesmos nos dois motores
+  (`recursos_do_motor`).
+
+Medido (antes da correção): a página manteve 58 quadros/s, com o `requestAnimationFrame` em
+p95 20 ms e p99 22 ms. A thread principal da Jangada ficou em 3% de CPU, e o processo da
+página em 14%. Os intervalos de mais de 100 ms entre quadros só aparecem no carregamento da
+página (o JavaScript montando os 13 mil elementos), não na rolagem.
+
+**O defeito: a roda do mouse andava aos trancos.** A Jangada mandava a roda ao motor como
+a rolagem do touchpad: os pixels somados dos `wl_pointer.axis`, como deltas precisos. Para
+o WebKit (`WebEventFactoryWPE.cpp`), deltas precisos são aplicados de uma vez, sem a
+animação da rolagem suave. Cada clique da roda fazia a página saltar uns 38 pt num quadro
+e parar no seguinte. Medido: **49% dos quadros da rolagem com a página parada**. A
+plataforma Wayland do próprio WPE (`WPEWaylandSeat.cpp`) manda a roda em degraus
+(`axis_discrete` e `axis_value120`), sem deltas precisos: o WebKit transforma cada degrau
+numa linha e a anima.
+
+**A correção:**
+- **glove-ui** (`platform.rs`, `ui.rs`): a janela guarda os degraus da roda de cada quadro
+  (`Input::wheel_steps`, do `value120`; um compositor velho, do `discrete`; uma roda de
+  alta resolução manda frações). `Ui::wheel_steps_in` os entrega. O touchpad não tem
+  degraus. Testes: `wheel_steps_from_value120_or_discrete` e `wheel_steps_over_a_rect`.
+- **Jangada** (`wpe/entrada.rs`, `evento_de_rolagem`): a roda vai em degraus, sem deltas
+  precisos. O touchpad continua em pixels, com o fim do gesto (`is_stop`). Uma roda sem
+  degraus (um compositor que não os manda) também continua em pixels. Teste:
+  `a_roda_vai_em_degraus_e_o_touchpad_em_pixels`.
+
+O Glove manda o `value120` da roda (libinput), então a correção vale lá.
+
+**Depois** (a mesma página, o mesmo roteiro; antes → depois):
+
+| | Antes | Depois |
+|---|---|---|
+| Quadros da rolagem pela roda com a página parada | 49% | 1% |
+| Passo por quadro na roda a 25 cliques/s | 0 ou 38 pt, alternando | 43 a 52 pt, constante |
+| `requestAnimationFrame` na rolagem (p95 / p99) | 20 / 22 ms | 20 / 22 ms |
+| Quadros entregues ao compositor | 58 por s | 57 por s |
+| CPU: a thread principal / o processo da página | 3% / 14% | 3% / 18% |
+| O touchpad | 6% de quadros parados | 3% |
+
+O motor GTK, na mesma página e no mesmo roteiro, tem 1% dos quadros da roda parados (o GTK
+já manda a roda em degraus), com a thread principal da Jangada em 9% de CPU: o WPE agora
+rola como ele, gastando menos na janela.
+
+Na rajada de 100 cliques/s, a animação acelera para alcançar o alvo (até uns 460 pt num
+quadro): é a rolagem suave do WebKit correndo atrás da roda, não um engasgo. O processo da
+página gasta um pouco mais porque agora desenha a animação em vez de saltar.
+
+**Validado no Glove** (informado em 5/12): o avanço do vídeo do YouTube (7.18) e o
+redimensionamento da janela, na sessão do Glove.
+
+**Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 36, WPE 77,
+glove-ui 20; clippy 51/44 (o do glove-ui, 35), sem piora.
+
+O commit do glove-ui (`542ade1`) está na branch `jangada/roda` do fork, para onde o
+`.gitmodules` aponta, até ir ao Fabio num PR.
+
+**Falta:**
+- conferir a roda no Glove, numa página pesada de verdade (os comentários do YouTube), com
+  a tela acesa;
+- o PR dos degraus da roda no glove-ui do Fabio.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
    - a alça de redimensionar do canto (7.16);
@@ -1305,6 +1412,7 @@ glove-ui 18; clippy 51/44, sem piora.
    - enviar arquivo (`<input type="file">`);
    - soltar e colar arquivos na página;
    - a inércia do touchpad;
+   - a roda do mouse em degraus, com a rolagem suave, numa página pesada (7.21);
    - o WebRTC (`ci/medir-wpe.sh`).
 
    Já conferidos (7.3, 7.5 a 7.7, 7.13, 7.14):
@@ -1314,7 +1422,8 @@ glove-ui 18; clippy 51/44, sem piora.
    - a troca de abas, a seleção, copiar e colar;
    - acentos e cedilha, Ctrl+clique e Shift+clique;
    - a tela cheia do vídeo com Esc, e o vídeo em 1080p;
-   - avançar e voltar o vídeo do YouTube, que continua tocando (7.18, em 3/12).
+   - avançar e voltar o vídeo do YouTube, que continua tocando (7.18, em 3/12);
+   - o redimensionamento da janela (informado em 5/12, 7.21).
 2. O inspetor com o sandbox ligado (ver 4.1) e o IME quando o Glove tiver
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
 3. O ritmo dos quadros (7.8) conferido no Glove de verdade com a tela acesa, e numa tela
@@ -1332,11 +1441,12 @@ glove-ui 18; clippy 51/44, sem piora.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 57 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 58 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6` (0.2.104, 7.17); o `main` do Fabio já está à frente |
 | glove-ui `jangada/redimensionar` (no fork) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), mesclada pelo PR #4; não é mais usada (7.20) |
-| glove-ui `main` do `fabioaacarneiro/glove-ui` (**o submódulo**) | `512b3cf` (0.2.105, com o merge `ede31b8` do PR #4, 7.20). Antes, `ce4a1c6` (0.2.104, 7.17) e `ec037d4`, o merge do PR #3: o 0.2.101 com os 6 commits do porte em inglês (`aab194a` a `07e70c8`) |
+| glove-ui `main` do `fabioaacarneiro/glove-ui` | `512b3cf` (0.2.105, com o merge `ede31b8` do PR #4, 7.20). Antes, `ce4a1c6` (0.2.104, 7.17) e `ec037d4`, o merge do PR #3: o 0.2.101 com os 6 commits do porte em inglês (`aab194a` a `07e70c8`) |
+| glove-ui `jangada/roda` (no fork, **o submódulo**) | `542ade1`: os degraus da roda (`Ui::wheel_steps_in`) sobre o `512b3cf` (7.21); o `.gitmodules` aponta para ela até virar PR e ser mesclada |
 | glove-ui `jangada/wpe-dmabuf` (no fork `darkstarfire/glove-ui`) | `0caa427`, o que o submódulo apontava até 2/12: 6 commits rebaseados sobre o 0.2.101 do upstream (7.13). `2b2a99b` (`Ui::wayland()`, `App::events_dispatched`), `26ecd8c` (`Ui::set_fullscreen`, `Ui::is_fullscreen`), `43e9466` (`Ui::raw_keys()`, `Ui::scroll_from_touchpad()`, `App::fd_redraw`), `f47b5dd` (`Ui::right_released()`, `Ui::middle_released()`, `Ui::scroll_stopped()`), `1087acf` (`glove_menu_socket()`), `0caa427` (`Ui::screen()`). Os de antes do rebase (`6608a3a` a `118f92f`, sobre o 0.2.84), para que os commits antigos da Jangada achem o submódulo, ficam na tag `jangada-wpe-sobre-0.2.84` do fork |
 
 Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
@@ -1393,7 +1503,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `6edb376` | A correção do 7.18 conferida no Glove |
 | `4e5412b` | A página que congelava depois de muito redimensionar: o limite de arquivos, a vigia do quadro e o encerramento do processo esgotado (7.19) |
 | `f55c4b3` | O vazamento de cercas do driver da NVIDIA documentado, com o programa de teste e o rascunho do relato (`DRIVER-NVIDIA.md`) |
-| (o seguinte) | O submódulo de volta ao `main` do Fabio, no 0.2.105, depois do PR #4 mesclado (7.20) |
+| `d84e733` | O submódulo de volta ao `main` do Fabio, no 0.2.105, depois do PR #4 mesclado (7.20) |
+| (o seguinte) | A roda do mouse em degraus (a rolagem suave) e a auditoria da fluidez e dos rasgos em páginas pesadas (7.21) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1551,7 +1662,7 @@ Legenda:
 | Redimensionar | **Parcial** | A janela não tinha por onde ser redimensionada no WPE: no GTK é a margem do GTK, e o Glove 0.15.21 só dá a borda dele às janelas com a barra dele. A faixa de 5 pontos nas bordas do glove-ui (`f58cfbf`) resolve: conferida sem tela e no Glove em 2/12 (7.14). O quadro de antes não é mais esticado durante o arrasto (7.15, conferido no Glove). A alça do canto aparece no WPE (7.16). Faltam a fluidez do arrasto no Glove e o vídeo que fica preto depois de muitos redimensionamentos (o cache de GPU do WebKit enche a placa de 2 GB, 7.16). A página que congelava depois de um minuto redimensionando (o processo dela sem descritores: o driver da NVIDIA deixa cercas abertas) agora é destravada, e o limite de arquivos sobe de 1024 para 4096 no Glove (7.19) |
 | Cursores | **Parcial** | Só "pointer"/"text" → `Hand`/`Text`; o resto vira seta (o glove-ui não tem mais formas) |
 | Teclado | **Pronto** | `Ui::raw_keys()`: keydown/keyup com keycode XKB, repetição, teclas mortas ("´" + "a" = "á"); atalhos da Jangada não chegam à página. A tecla solta leva o keysym com que desceu, e as apertadas sobem quando o teclado sai da página (7.1). Acentos e cedilha conferidos no Glove em 2/12 (7.14) |
-| Mouse e rolagem | **Feito** | Os botões pela numeração do WPE (1, 2, 3), e não o código do kernel: sem isso o WebKit não fazia `click` (7.2, conferido sem tela). Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar), também em cima da janelinha (conferido no Glove: a seleção na janelinha para ao soltar em cima da aba, 7.13); a página que o mouse deixa (a aba ou a janelinha) recebe a saída (7.12); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1) |
+| Mouse e rolagem | **Feito** | Os botões pela numeração do WPE (1, 2, 3), e não o código do kernel: sem isso o WebKit não fazia `click` (7.2, conferido sem tela). Em pontos, com os modificadores do teclado e os botões segurados (`POINTER_BUTTON1/2/3`) em todo evento; com um botão segurado o mouse continua com a página fora da área (arrastar para selecionar), também em cima da janelinha (conferido no Glove: a seleção na janelinha para ao soltar em cima da aba, 7.13); a página que o mouse deixa (a aba ou a janelinha) recebe a saída (7.12); o botão direito sobe quando é solto de verdade; o fim do gesto do touchpad vai como `is_stop` (7.1); a roda vai em degraus, como na plataforma Wayland do WPE, e o WebKit a anima (a rolagem suave): em pixels ela andava aos trancos, com 49% dos quadros parados (7.21) |
 | IME (`zwp_text_input_v3`) | **Em aberto** | O Glove não oferece o protocolo; `GloveIme` vazio |
 | Toque | **Em aberto** | O glove-ui não trata `wl_touch` e esta máquina não tem toque |
 | Janela ativa | **Feito** | Segue o foco do compositor (`ACTIVE`) e a tela cheia |

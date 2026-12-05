@@ -93,6 +93,27 @@ fn rolagem(rx: f32, ry: f32) -> (f64, f64) {
     (rx as f64 * SINAL_ROLAGEM, ry as f64 * SINAL_ROLAGEM)
 }
 
+/// A rolagem do quadro como evento do WPE: (dx, dy, deltas precisos). `touchpad`: veio do
+/// touchpad; `degraus`: os cliques da roda (`Ui::wheel_steps_in`, positivo para baixo e para
+/// a direita); `pixels`: a soma dos `wl_pointer.axis`.
+///
+/// A roda vai em degraus, sem deltas precisos, como na plataforma Wayland do próprio WPE
+/// (`WPEWaylandSeat.cpp`): o WebKit transforma cada degrau numa linha e a anima (a rolagem
+/// suave). Antes, a roda ia em pixels, como deltas precisos; o WebKit os aplicava de uma vez,
+/// e a página andava aos saltos: em metade dos quadros da rolagem ela ficava parada, no outro
+/// meio pulava 38 pt. O touchpad continua em pixels (o dedo já é contínuo), e a roda de um
+/// compositor que não diz os degraus também.
+fn evento_de_rolagem(touchpad: bool, degraus: (f32, f32), pixels: (f32, f32)) -> Option<(f64, f64, bool)> {
+    if !touchpad && degraus != (0.0, 0.0) {
+        let (dx, dy) = rolagem(degraus.0, degraus.1);
+        return Some((dx, dy, false));
+    }
+    (pixels != (0.0, 0.0)).then(|| {
+        let (dx, dy) = rolagem(pixels.0, pixels.1);
+        (dx, dy, true)
+    })
+}
+
 /// Os modificadores do teclado agora (Ctrl, Shift, Alt, Super).
 fn do_teclado(ui: &Ui) -> Modifiers {
     let m = ui.mods();
@@ -187,10 +208,9 @@ impl Entrada {
         }
 
         if dentro {
-            let (rx, ry) = (ui.scroll_x_in(area), ui.scroll_in(area));
-            if rx != 0.0 || ry != 0.0 {
-                let (dx, dy) = rolagem(rx, ry);
-                view.event(&Event::scroll_new(view, rolagem_fonte, t, teclas | self.botoes, dx, dy, true, false, x, y));
+            let pixels = (ui.scroll_x_in(area), ui.scroll_in(area));
+            if let Some((dx, dy, precisos)) = evento_de_rolagem(rolagem_fonte == InputSource::Touchpad, ui.wheel_steps_in(area), pixels) {
+                view.event(&Event::scroll_new(view, rolagem_fonte, t, teclas | self.botoes, dx, dy, precisos, false, x, y));
                 self.rolando = rolagem_fonte == InputSource::Touchpad;
             }
         }
@@ -418,6 +438,22 @@ mod testes {
     fn rolagem_para_baixo_vira_negativa() {
         assert_eq!(rolagem(0.0, 15.0), (-0.0, -15.0));
         assert_eq!(rolagem(-10.0, 0.0), (10.0, -0.0));
+    }
+
+    #[test]
+    fn a_roda_vai_em_degraus_e_o_touchpad_em_pixels() {
+        // Um clique da roda para baixo (15 pt de `axis`): um degrau, sem deltas precisos (o
+        // motor anima a linha).
+        assert_eq!(evento_de_rolagem(false, (0.0, 1.0), (0.0, 15.0)), Some((-0.0, -1.0, false)));
+        // Dois cliques no mesmo quadro, e meio degrau de uma roda de alta resolução.
+        assert_eq!(evento_de_rolagem(false, (0.0, -2.0), (0.0, -30.0)), Some((-0.0, 2.0, false)));
+        assert_eq!(evento_de_rolagem(false, (0.5, 0.0), (7.5, 0.0)), Some((-0.5, -0.0, false)));
+        // O touchpad: pixels, com deltas precisos (os degraus nem vêm).
+        assert_eq!(evento_de_rolagem(true, (0.0, 0.0), (0.0, 6.0)), Some((-0.0, -6.0, true)));
+        // Uma roda sem degraus (um compositor velho): os pixels, como antes.
+        assert_eq!(evento_de_rolagem(false, (0.0, 0.0), (0.0, 15.0)), Some((-0.0, -15.0, true)));
+        // Nada rolou.
+        assert_eq!(evento_de_rolagem(false, (0.0, 0.0), (0.0, 0.0)), None);
     }
 
     #[test]

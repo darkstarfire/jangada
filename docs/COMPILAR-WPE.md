@@ -156,9 +156,9 @@ ninja -C build -j4          # NUMJOBS, padrão -j4
 
 - **Rust 1.89 ou mais novo**, edição 2024. O `rust-version` está no `Cargo.toml`; o do
   glove-ui pede 1.86. Testado com o rustc 1.100.1.
-- **O submódulo `ui/`**: o glove-ui do `fabioaacarneiro/glove-ui`, branch `main`
-  (`.gitmodules`), que tem o porte inteiro desde os PRs #3 e #4 (RELATORIO-PARIDADE-WPE.md,
-  7.20). Clone com `--recurse-submodules`, ou rode
+- **O submódulo `ui/`**: o glove-ui do fork `darkstarfire/glove-ui`, branch `jangada/roda`
+  (`.gitmodules`): o `main` do `fabioaacarneiro/glove-ui` (que tem o porte desde os PRs #3 e
+  #4) mais os degraus da roda, até eles irem para lá (RELATORIO-PARIDADE-WPE.md, 7.21). Clone com `--recurse-submodules`, ou rode
   `git submodule update --init --recursive`. Num clone feito antes de uma troca de
   endereço, rode antes `git submodule sync`. O `preparar.sh` faz isso sozinho se faltar o
   `ui/Cargo.toml`.
