@@ -526,9 +526,22 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
   - `JANGADA_WPE_SHM=1` força a CPU;
   - um quadro SHM que chegue com a GPU ligada tira a subsuperfície da frente, e a janela
     o desenha.
-  - Um buffer recusado pelo compositor (`failed`) volta ao motor sem ir para a tela e o
-    log avisa (com `JANGADA_WPE_SHM=1` como saída). Trocar para a CPU no meio do caminho
-    não dá: o processo da página escolhe GPU ou CPU quando nasce.
+  - Um buffer recusado pelo compositor (`failed`) volta ao motor sem ir para a tela, e o
+    recuo é determinístico (`gpu::Modo`, RELATORIO 7.22):
+    1. nas duas primeiras recusas, o formato recusado sai da lista e o motor refaz os
+       buffers com o próximo, pela GPU (`Normal`);
+    2. na terceira (ou sem formato sobrando), tudo pela CPU: a janela lê os pixels do
+       motor (`import_to_pixels`) e os desenha (`Cpu`);
+    3. se a CPU não lê um quadro (o driver não mapeia os buffers: a NVIDIA), não há nova
+       tentativa (`SemCaminho`, `depois_da_leitura`): o buffer volta ao motor sem o aviso
+       de quadro mostrado, o motor para de desenhar, o log diz uma vez (sempre, não só com
+       `JANGADA_WPE_DEBUG`) e a área da página mostra o aviso para abrir a Jangada com
+       `JANGADA_WPE_SHM=1` ou `JANGADA_NO_GPU=1`. Com `JANGADA_WPE_DEBUG`, o log traz
+       também o erro da leitura.
+
+    Trocar os processos da página para a memória comum no meio da sessão não dá: o WebKit
+    decide o transporte dos buffers pela placa da display, lida uma vez só
+    (`drmMainDevice`), e o tipo de buffer quando o processo nasce.
 - **Log** (`JANGADA_WPE_DEBUG=1`): o caminho escolhido (ou o motivo de ficar na CPU), a
   placa e os formatos oferecidos; o tipo e o tamanho dos quadros quando mudam; cada
   buffer DMA-BUF novo (formato, modificador, planos com offset/stride); o tamanho

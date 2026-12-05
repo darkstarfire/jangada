@@ -363,15 +363,44 @@ pub enum Modo {
     Normal,
     /// O compositor recusou todos: os quadros vão pela CPU (a janela lê os pixels do motor
     /// e os desenha). Precisa de um driver que mapeie os buffers da GPU para a CPU (o Mesa
-    /// mapeia; o da NVIDIA não mapeia os ladrilhados, e a página fica sem quadro: o log
-    /// diz para abrir com `JANGADA_WPE_SHM=1`).
+    /// mapeia; o da NVIDIA não: nem os ladrilhados, nem o LINEAR, que ela nem cria).
     Cpu,
+    /// O último degrau: pela CPU, e ela não conseguiu ler um quadro do motor (o driver não
+    /// mapeia os buffers dele, [`depois_da_leitura`]). O tipo de buffer do motor é escolhido
+    /// quando a Jangada sobe (a placa vai para todos os processos da página), então não há
+    /// outro caminho nesta sessão: a página fica parada (o motor não recebe mais o aviso de
+    /// quadro mostrado e para de desenhar), e a janela mostra o aviso para abrir a Jangada
+    /// com `JANGADA_WPE_SHM=1` ou `JANGADA_NO_GPU=1`. Antes, a janela tentava ler cada quadro,
+    /// falhava, e o motor desenhava o próximo na hora: uns 1100 quadros perdidos por segundo,
+    /// com a página em branco.
+    SemCaminho,
 }
+
+/// O modo depois de a janela tentar ler um quadro DMA-BUF pela CPU (`leu`): no [`Modo::Cpu`],
+/// a primeira leitura que falha leva ao [`Modo::SemCaminho`], sem nova tentativa. Os outros
+/// modos não mudam (no [`Modo::Normal`] a CPU só lê um buffer recusado, e um buffer
+/// recusado que ela não lê não diz nada dos formatos que sobram).
+pub fn depois_da_leitura(modo: Modo, leu: bool) -> Modo {
+    match modo {
+        Modo::Cpu if !leu => Modo::SemCaminho,
+        m => m,
+    }
+}
+
+/// O aviso do [`Modo::SemCaminho`], no log (sempre) e na área da página.
+pub const AVISO_SEM_CAMINHO: &str = "O compositor recusou os buffers da placa de vídeo, e eles não podem ser lidos pela CPU (o driver não os mapeia). Abra a Jangada com JANGADA_WPE_SHM=1 (a página desenhada na memória comum) ou com JANGADA_NO_GPU=1 (sem a placa de vídeo).";
 
 impl Ligacao {
     /// O compositor recusou um buffer com o formato `fm`: ele sai da lista e o motor é
     /// avisado (`trocar_formatos`); sem nenhum na lista, tudo pela CPU.
     fn recusou(&mut self, fm: (u32, u64), simulado: bool) {
+        if self.modo == Modo::SemCaminho {
+            // Uma recusa atrasada não reabre o caminho da CPU (que já não leu).
+            if !self.recusados.contains(&fm) {
+                self.recusados.push(fm);
+            }
+            return;
+        }
         let antes = self.modo;
         self.modo = recuar(&mut self.oferecidos, &mut self.recusados, fm);
         if self.modo == Modo::Normal {
@@ -771,7 +800,7 @@ impl Gpu {
         // continua desenhando em DMA-BUF (o tipo é escolhido quando o processo da página
         // nasce), e a janela lê os pixels dele.
         let fm = (buffer.format(), buffer.modifier());
-        if self.modo() == Modo::Cpu || self.estado.borrow().recusados.contains(&fm) {
+        if self.modo() != Modo::Normal || self.estado.borrow().recusados.contains(&fm) {
             return false;
         }
         // Sem `zwp_linux_explicit_synchronization`, a sincronização é a implícita do
@@ -898,6 +927,23 @@ impl Gpu {
     /// O degrau do recuo em que está (o log diz quando muda).
     pub fn modo(&self) -> Modo {
         self.estado.borrow().modo
+    }
+
+    /// A janela tentou ler pela CPU um quadro DMA-BUF (`leu`; `erro`: o motivo da falha).
+    /// Devolve o modo seguinte ([`depois_da_leitura`]); ao chegar ao [`Modo::SemCaminho`],
+    /// diz no log, uma vez.
+    pub fn leitura(&self, leu: bool, erro: &str) -> Modo {
+        let Ok(mut e) = self.estado.try_borrow_mut() else { return Modo::Cpu };
+        let antes = e.modo;
+        e.modo = depois_da_leitura(antes, leu);
+        if e.modo == Modo::SemCaminho && antes != Modo::SemCaminho {
+            eprintln!("jangada: {AVISO_SEM_CAMINHO}");
+            if depurar() {
+                eprintln!("jangada: a leitura do quadro DMA-BUF pela CPU: {erro}");
+            }
+            crate::plataforma::QUADRO_NOVO.set(true);
+        }
+        e.modo
     }
 
     /// Os formatos oferecidos ao motor (vêm da negociação).
@@ -1165,7 +1211,9 @@ impl Dispatch<ZwpLinuxBufferParamsV1, (u32, u64)> for Ligacao {
                     // O buffer já tinha saído: sem saber o formato, tudo pela CPU.
                     None => {
                         st.oferecidos.clear();
-                        st.modo = Modo::Cpu;
+                        if st.modo != Modo::SemCaminho {
+                            st.modo = Modo::Cpu;
+                        }
                     }
                 }
             }
@@ -1325,6 +1373,33 @@ mod testes {
         // Com um só oferecido, a primeira recusa já leva à CPU.
         let mut so_um = vec![a];
         assert_eq!(recuar(&mut so_um, &mut Vec::new(), a), Modo::Cpu);
+    }
+
+    #[test]
+    fn a_terceira_recusa_sem_leitura_pela_cpu_para_a_pagina() {
+        let (a, b, c) = ((fourcc(b"AR24"), 1), (fourcc(b"AR24"), 2), (fourcc(b"XR24"), 1));
+        let mut oferecidos = vec![a, b, c, (fourcc(b"XR24"), 2)];
+        let mut recusados = Vec::new();
+        // As duas primeiras recusas: o motor passa ao próximo formato.
+        assert_eq!(recuar(&mut oferecidos, &mut recusados, a), Modo::Normal);
+        assert_eq!(recuar(&mut oferecidos, &mut recusados, b), Modo::Normal);
+        // A terceira: tudo pela CPU, mesmo com um formato sobrando.
+        let modo = recuar(&mut oferecidos, &mut recusados, c);
+        assert_eq!(modo, Modo::Cpu);
+        assert!(oferecidos.is_empty());
+        // A CPU leu: continua pela CPU (um driver que mapeia, como o Mesa).
+        assert_eq!(depois_da_leitura(modo, true), Modo::Cpu);
+        // A CPU não leu (a NVIDIA não mapeia): sem caminho, de uma vez, e não sai mais dele,
+        // nem com uma leitura que dê certo depois.
+        let parado = depois_da_leitura(modo, false);
+        assert_eq!(parado, Modo::SemCaminho);
+        assert_eq!(depois_da_leitura(parado, false), Modo::SemCaminho);
+        assert_eq!(depois_da_leitura(parado, true), Modo::SemCaminho);
+        // Antes da terceira recusa, uma leitura que falha (de um buffer recusado) não muda o
+        // modo: os formatos que sobram ainda podem ir pela GPU.
+        assert_eq!(depois_da_leitura(Modo::Normal, false), Modo::Normal);
+        // O aviso diz o que fazer.
+        assert!(AVISO_SEM_CAMINHO.contains("JANGADA_WPE_SHM=1") && AVISO_SEM_CAMINHO.contains("JANGADA_NO_GPU=1"));
     }
 
     #[test]

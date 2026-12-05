@@ -420,18 +420,37 @@ impl Default for GloveDisplay {
 impl GloveView {
     /// Pega o quadro novo (se houver) como um `Pixmap` RGBA pré-multiplicado e o devolve
     /// ao motor. `None`: nada novo desde a última vez.
+    ///
+    /// Um DMA-BUF que a CPU não lê depois da terceira recusa do compositor leva ao
+    /// [`Modo::SemCaminho`](crate::gpu::Modo::SemCaminho): o buffer volta ao motor sem o aviso
+    /// de quadro mostrado, e ele para de desenhar (em vez de mandar o próximo na hora, para
+    /// falhar de novo).
     pub fn tomar_quadro(&self) -> Option<Pixmap> {
         let buffer = self.imp().quadro.take()?;
-        let pm = para_pixmap(&buffer);
-        self.buffer_rendered(&buffer);
+        let lido = para_pixmap(&buffer);
+        let modo = match (self.gpu(), buffer.is::<BufferDMABuf>()) {
+            (Some((g, _)), true) => g.leitura(lido.is_ok(), lido.as_ref().err().map(String::as_str).unwrap_or("")),
+            (Some((g, _)), false) => g.modo(),
+            (None, _) => crate::gpu::Modo::Normal,
+        };
+        if modo != crate::gpu::Modo::SemCaminho {
+            self.buffer_rendered(&buffer);
+        }
         self.buffer_released(&buffer);
-        pm
+        lido.ok()
     }
 
     /// Um quadro que a janela desenha (SHM, ou um DMA-BUF recusado pelo compositor).
     pub fn quadro_pela_cpu(&self, buffer: Buffer) {
         if depurar_quadros() {
             eprintln!("jangada: quadro SHM entregue {} ms", ms());
+        }
+        // Sem caminho (a CPU não lê os buffers do motor): o quadro só volta, e o motor fica
+        // parado (`tomar_quadro`).
+        if self.gpu().is_some_and(|(g, _)| g.modo() == crate::gpu::Modo::SemCaminho) {
+            self.buffer_released(&buffer);
+            QUADRO_NOVO.set(true);
+            return;
         }
         // Um quadro que a janela não chegou a mostrar é trocado pelo novo (e devolvido
         // ao motor, senão ele espera para sempre).
@@ -471,24 +490,18 @@ impl GloveView {
 /// O buffer do motor (ARGB8888, pré-multiplicado: B, G, R, A na memória) num `Pixmap`
 /// (R, G, B, A pré-multiplicado). O SHM vem com a largura da linha dele; o resto (DMA-BUF)
 /// o próprio motor mapeia (`import_to_pixels`), em linhas sem folga.
-fn para_pixmap(buffer: &Buffer) -> Option<Pixmap> {
+///
+/// `Err`: o motivo de não ter lido (um DMA-BUF que o driver não mapeia para a CPU).
+fn para_pixmap(buffer: &Buffer) -> Result<Pixmap, String> {
     let (w, h) = (buffer.width(), buffer.height());
     if w <= 0 || h <= 0 {
-        return None;
+        return Err(format!("quadro vazio ({w}x{h})"));
     }
     let (dados, linha) = match buffer.downcast_ref::<BufferSHM>() {
-        Some(shm) => (shm.data()?, shm.stride() as usize),
-        None => match buffer.import_to_pixels() {
-            Ok(b) => (b, w as usize * 4),
-            Err(e) => {
-                if depurar() {
-                    eprintln!("jangada: o quadro DMA-BUF não pôde ser lido pela CPU: {e}");
-                }
-                return None;
-            }
-        },
+        Some(shm) => (shm.data().ok_or("o quadro SHM sem dados")?, shm.stride() as usize),
+        None => (buffer.import_to_pixels().map_err(|e| e.to_string())?, w as usize * 4),
     };
-    let mut pm = Pixmap::new(w as u32, h as u32)?;
+    let mut pm = Pixmap::new(w as u32, h as u32).ok_or("sem memória para o quadro")?;
     let largura = w as usize * 4;
     let destino = pm.data_mut();
     for y in 0..h as usize {
@@ -498,7 +511,7 @@ fn para_pixmap(buffer: &Buffer) -> Option<Pixmap> {
             px.copy_from_slice(&[o[2], o[1], o[0], o[3]]);
         }
     }
-    Some(pm)
+    Ok(pm)
 }
 
 #[cfg(test)]

@@ -61,6 +61,9 @@ O resumo:
   SHM) não achou defeito, e a rolagem de uma página com 13 mil elementos manteve 58
   quadros/s. A roda do mouse andava aos trancos (ia como pixels precisos, sem a animação do
   WebKit: 49% dos quadros parados); agora vai em degraus, como no WPE, e anda a cada quadro.
+- **O último degrau do recuo do DMA-BUF** (7.22): na terceira recusa, pela CPU; se a CPU
+  não lê o buffer (a NVIDIA), a página para com o aviso de abrir com `JANGADA_WPE_SHM=1` ou
+  `JANGADA_NO_GPU=1`, em vez de tentar ler uns 1100 quadros por segundo em branco.
 - **Falta:**
   - o arrasto ainda não é suave no Glove, e o vídeo do YouTube fica preto depois de muitos
     redimensionamentos (7.16): a placa de 2 GB enche com o cache de GPU do WebKit, e a
@@ -392,7 +395,8 @@ com `JANGADA_WPE_RECUSAR_DMABUF=1` (o compositor de mentira recusa o primeiro fo
 `XR24:NVIDIA:0xcdb014` recusado, o motor passa para `0x4fe014`, a página volta pela GPU
 e o clique funciona. Limite: na NVIDIA o driver não mapeia para a CPU um buffer
 ladrilhado (`gbm_bo_map failed`), então o último degrau deixa a página sem quadro (o log
-diz para abrir com `JANGADA_WPE_SHM=1`); num driver Mesa o mapeamento existe, mas não foi
+diz para abrir com `JANGADA_WPE_SHM=1`; desde o 7.22 a página para e mostra o aviso, sem
+tentar de novo a cada quadro); num driver Mesa o mapeamento existe, mas não foi
 conferido aqui. Pedir buffers lineares (`BufferFormatUsage::Mapping`) não serve na NVIDIA:
 o GBM dela recusa criá-los (`Invalid argument`).
 
@@ -1401,6 +1405,52 @@ O commit do glove-ui (`542ade1`) está na branch `jangada/roda` do fork, para on
   a tela acesa;
 - o PR dos degraus da roda no glove-ui do Fabio.
 
+### 7.22 A terceira recusa de DMA-BUF sem mapeamento para a CPU
+
+O pedido: fechar a decisão do último degrau do recuo, quando o compositor recusa os
+buffers DMA-BUF da página e a CPU não consegue mapeá-los (a NVIDIA, ou um compositor que
+rejeita todos os formatos).
+
+**Reproduzido** (labwc sem tela, `JANGADA_WPE_RECUSAR_DMABUF=todos`, NVIDIA GT 1030):
+- três recusas (`XR24:NVIDIA:0xcdb014`, `0x4fe014`, `0x4fe010`), e as páginas passam à CPU;
+- a CPU não lê nenhum quadro (`gbm_bo_map failed`): **16 740 leituras falhas em 15 s**. A
+  janela devolvia cada quadro ao motor como mostrado, e ele desenhava o próximo na hora,
+  para falhar de novo: um laço cego, com a página em branco e sem aviso (o log só com
+  `JANGADA_WPE_DEBUG`).
+
+**Por que não há outro caminho nesta sessão:**
+- na NVIDIA, o GBM não mapeia o buffer ladrilhado e nem cria o LINEAR (conferido com um
+  programa de teste: `gbm_bo_create_with_modifiers2` com `LINEAR` e `gbm_bo_create` com
+  `GBM_BO_USE_LINEAR` falham; o ladrilhado importa, mas o `gbm_bo_map` falha);
+- o WebKit decide o transporte dos buffers (GPU ou memória comum) pela placa da display,
+  lida uma vez só (`drmMainDevice`, `std::call_once`), e o tipo de buffer quando o processo
+  da página nasce (`AcceleratedSurface::SwapChain`). Um processo novo da página também
+  viria em DMA-BUF.
+
+**A regra adotada** (`gpu::Modo`, determinística):
+1. **1ª e 2ª recusa:** o formato sai da lista, o motor refaz os buffers com o próximo,
+   pela GPU (`Normal`);
+2. **3ª recusa** (ou nenhum formato sobrando): pela CPU (`Cpu`); onde o driver mapeia (o
+   Mesa), a página continua aparecendo;
+3. **a primeira leitura que falha no `Cpu`:** `SemCaminho` (`depois_da_leitura`), de vez:
+   - nenhuma nova tentativa: o buffer volta ao motor sem o aviso de quadro mostrado, e o
+     motor para de desenhar (CPU parada: 0% na Jangada e no processo da página);
+   - uma linha no log, sempre: o motivo e o que fazer (`JANGADA_WPE_SHM=1` ou
+     `JANGADA_NO_GPU=1`); com `JANGADA_WPE_DEBUG`, também o erro da leitura;
+   - a área da página mostra "A página não pode aparecer", com o mesmo texto (traduzido no
+     `en.po`);
+   - uma recusa atrasada do compositor não reabre o caminho da CPU.
+
+Conferido sem tela: com a recusa de todos, uma linha no log, a CPU parada e o aviso na
+área da página. Com `JANGADA_WPE_SHM=1`, a mesma página aparece pela memória comum.
+
+Testes: `a_terceira_recusa_sem_leitura_pela_cpu_para_a_pagina` (os degraus, o limite da
+terceira recusa, a leitura que dá certo, a que falha, e que o `SemCaminho` não volta), além
+do `recuo_tira_o_recusado_e_desiste_na_terceira`, que já havia.
+
+**Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 36, WPE 78,
+glove-ui 20; clippy 51/44, sem piora.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
    - a alça de redimensionar do canto (7.16);
@@ -1428,8 +1478,9 @@ O commit do glove-ui (`542ade1`) está na branch `jangada/roda` do fork, para on
    `zwp_text_input_v3`; o toque no glove-ui (`wl_touch`) quando houver onde testar.
 3. O ritmo dos quadros (7.8) conferido no Glove de verdade com a tela acesa, e numa tela
    de mais de 60 Hz (a troca de abas, 7.9, já foi conferida no Glove em 2/12, 7.13); a sincronização explícita quando o Glove tiver o protocolo.
-4. O recuo do buffer recusado num driver Mesa (o último degrau, pela CPU) e, na NVIDIA, a
-   leitura do buffer pela GPU (EGL) no lugar do `gbm_bo_map`.
+4. O recuo do buffer recusado conferido num driver Mesa (o último degrau, pela CPU). Na
+   NVIDIA a decisão está tomada (7.22): sem mapeamento, a página para com o aviso; ler o
+   buffer pela GPU (EGL) seria um caminho a mais, não uma pendência.
 5. Os pacotes com o motor WPE (7.11):
    - a compilação inteira do motor WPE, pelo job manual `slackware` do `wpe.yml` (aqui só
      foi até o CMake);
@@ -1441,7 +1492,7 @@ O commit do glove-ui (`542ade1`) está na branch `jangada/roda` do fork, para on
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 58 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 59 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6` (0.2.104, 7.17); o `main` do Fabio já está à frente |
 | glove-ui `jangada/redimensionar` (no fork) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), mesclada pelo PR #4; não é mais usada (7.20) |
@@ -1504,7 +1555,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `4e5412b` | A página que congelava depois de muito redimensionar: o limite de arquivos, a vigia do quadro e o encerramento do processo esgotado (7.19) |
 | `f55c4b3` | O vazamento de cercas do driver da NVIDIA documentado, com o programa de teste e o rascunho do relato (`DRIVER-NVIDIA.md`) |
 | `d84e733` | O submódulo de volta ao `main` do Fabio, no 0.2.105, depois do PR #4 mesclado (7.20) |
-| (o seguinte) | A roda do mouse em degraus (a rolagem suave) e a auditoria da fluidez e dos rasgos em páginas pesadas (7.21) |
+| `9e6c686` | A roda do mouse em degraus (a rolagem suave) e a auditoria da fluidez e dos rasgos em páginas pesadas (7.21) |
+| (o seguinte) | A terceira recusa de DMA-BUF sem mapeamento para a CPU: o último degrau para a página com o aviso (7.22) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1620,7 +1672,7 @@ Legenda:
 | Código-fonte (Ctrl+U) | **Feito** | `motor::codigo_fonte` |
 | Imprimir / salvar PDF (Ctrl+P, `window.print()`) | **Pronto** | `src/wpe/pdf.rs`: folhas A4 montadas em faixas. Uma captura só até 64 MB de pixels; acima disso, tela por tela (com os fixos só na primeira), memória limitada (7.4). O texto do PDF não é selecionável (é imagem; o WPE não tem `PrintOperation`). `window.print()` vira mensagem à Jangada |
 | Ferramentas do desenvolvedor (Ctrl+Shift+I) | **Parcial** | Inspetor remoto numa aba. A página não se registra nele com o sandbox ligado (o D-Bus é bloqueado) |
-| Buffer recusado pela GPU durante o uso | **Parcial** | O formato recusado sai da lista e o motor passa ao próximo, pela GPU (conferido com a recusa simulada). Na terceira, pela CPU: funciona onde o driver mapeia o buffer (Mesa, não conferido); na NVIDIA a página fica sem quadro (7.4) |
+| Buffer recusado pela GPU durante o uso | **Feito** | O formato recusado sai da lista e o motor passa ao próximo, pela GPU (conferido com a recusa simulada). Na terceira, pela CPU: funciona onde o driver mapeia o buffer (Mesa, não conferido). Onde ele não mapeia (a NVIDIA), a decisão do 7.22: sem nova tentativa, o motor para, o log diz uma vez e a área da página mostra o aviso para abrir com `JANGADA_WPE_SHM=1` ou `JANGADA_NO_GPU=1` (antes: uns 1100 quadros perdidos por segundo, com a página em branco) |
 
 ### 4.2 Ponte JS ↔ Jangada e extensões
 

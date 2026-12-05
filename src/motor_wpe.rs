@@ -723,7 +723,8 @@ impl Lugar {
         }
         // O quadro da CPU aparece sem GPU, para uma página sem subsuperfície, ou depois de o
         // compositor recusar um DMA-BUF (`Gpu::falhou`).
-        let pela_cpu = self.gpu.as_ref().is_none_or(|g| g.modo() == gpu::Modo::Cpu);
+        let modo = self.gpu.as_ref().map(|g| g.modo());
+        let pela_cpu = modo.is_none_or(|m| m != gpu::Modo::Normal);
         self.recuo();
         // (As páginas fechadas saem.)
         self.quadros.reter(|w| w.upgrade().is_some());
@@ -740,6 +741,18 @@ impl Lugar {
         let sem_quadro = view.is_some() && coberto.is_none();
         match cpu {
             Some(q) => ui.c.blit_pixmap(q, area.x, area.y),
+            // Sem caminho para o quadro (o compositor recusou os buffers da placa, e a CPU não
+            // os lê): o aviso no lugar da página, em vez de uma área em branco sem explicação.
+            None if modo == Some(gpu::Modo::SemCaminho) && view.is_some() => {
+                ui.c.fill_rect(area.x, area.y, area.w, area.h, &solid(rgba(255, 255, 255, 255)));
+                let largura = (area.w - 48.0).clamp(120.0, 560.0);
+                let caixa = Rect::new(area.x + (area.w - largura) / 2.0, area.y + 40.0, largura, (area.h - 40.0).max(60.0));
+                ui.area(caixa, |ui| {
+                    ui.label_ex(glove_config::tr!("A página não pode aparecer"), 15.0, true, rgba(20, 20, 20, 255));
+                    ui.space(6.0);
+                    ui.paragraph(glove_config::tr(gpu::AVISO_SEM_CAMINHO));
+                });
+            }
             None if !pela_cpu && sem_quadro => {
                 let cor = view.map(fundo_de).unwrap_or(rgba(255, 255, 255, 255));
                 if crate::plataforma::depurar_quadros() {
