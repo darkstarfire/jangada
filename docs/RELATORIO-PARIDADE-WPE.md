@@ -64,6 +64,9 @@ O resumo:
 - **O último degrau do recuo do DMA-BUF** (7.22): na terceira recusa, pela CPU; se a CPU
   não lê o buffer (a NVIDIA), a página para com o aviso de abrir com `JANGADA_WPE_SHM=1` ou
   `JANGADA_NO_GPU=1`, em vez de tentar ler uns 1100 quadros por segundo em branco.
+- **O WebRTC fora do motor do pacote** (7.23): `-DENABLE_WEB_RTC=OFF` explícito no
+  `ci/motor-slackware.sh` e no job `slackware` do `wpe.yml`, com `ENABLE_WEB_RTC=ON` para
+  quem quiser. Só o `RTCPeerConnection` (chamadas P2P) falta; decisão fechada.
 - **Falta:**
   - o arrasto ainda não é suave no Glove, e o vídeo do YouTube fica preto depois de muitos
     redimensionamentos (7.16): a placa de 2 GB enche com o cache de GPU do WebKit, e a
@@ -72,7 +75,7 @@ O resumo:
     com o WebKit 2.54 (o WebKitGTK vaza igual): falta o relato a eles. As medidas, o
     programa de teste e o rascunho do relato estão em `DRIVER-NVIDIA.md`;
   - o `<select>`, enviar arquivo e soltar arquivos na página;
-  - o WebRTC e o ritmo dos quadros numa tela de mais de 60 Hz;
+  - o ritmo dos quadros numa tela de mais de 60 Hz;
   - os pacotes;
   - os bloqueios externos: o IME e a sincronização explícita no Glove, e o inspetor com o
     sandbox.
@@ -204,7 +207,8 @@ passou a rodar no WPE.
 
 - `ci/medir-wpe.sh URL [SEGUNDOS]`: a medida para a sessão com a tela acesa (GPU contra
   SHM, CPU por processo e quadros/s, perfil temporário). **Pendente** (precisa da tela):
-  rolagem em página real, vídeo 1080p, WebRTC.
+  rolagem em página real, vídeo 1080p (o WebRTC saiu da lista: fica fora do motor do
+  pacote, 7.23).
 - `WPEScreen`: a tela daqui é 1920×1080 a 59,999 Hz; sem tela declarada o WebKit usa o
   temporizador de 60 Hz, a mesma taxa. O ganho de verdade seria um `WPEScreenSyncObserver`
   no ritmo do `frame` do compositor (sem ele, o `WPEScreen` só repetiria os 60 Hz): fica
@@ -671,7 +675,8 @@ distribuições ficam para o CI.
     `ENABLE_VIDEO`;
   - desligados `ENABLE_WPE_LEGACY_API`, as três plataformas prontas e o bubblewrap;
   - nenhuma opção ignorada;
-  - o WebRTC sai desligado (`ENABLE_WEB_RTC` OFF por padrão no WPE 2.54).
+  - o WebRTC sai desligado (`ENABLE_WEB_RTC` OFF por padrão no WPE 2.54; desde o 7.23,
+    explícito no script).
   
   A compilação inteira não coube aqui: 4 núcleos e 7 GB de memória livres, horas de
   compilação e uns 20 GB num disco com 38 GB livres. A pasta de trabalho foi apagada pelo
@@ -1189,7 +1194,7 @@ mensagem é a mesma. É provável que fosse esta causa, mais do que a memória d
 continua medida lá). Falta conferir no Glove.
 
 **O WebRTC** (`RTCPeerConnection`) não existe no WPE desta máquina: o motor foi compilado
-sem ele. Fica com o item do pacote (decidir `-DENABLE_WEB_RTC=ON`).
+sem ele. A decisão do pacote (7.23): o motor fica sem WebRTC.
 
 **Para conferir no Glove, se voltar a acontecer:**
 - abrir a Jangada com `JANGADA_WPE_DEBUG=1 GST_DEBUG=2,webkitmseplayer:4` e a saída num
@@ -1451,6 +1456,40 @@ do `recuo_tira_o_recusado_e_desiste_na_terceira`, que já havia.
 **Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 36, WPE 78,
 glove-ui 20; clippy 51/44, sem piora.
 
+### 7.23 O WebRTC fora do motor do pacote
+
+O pedido: fechar a decisão do WebRTC no motor WPE do pacote (o item 5 do "O que falta").
+
+**A decisão:** o motor do pacote sai **sem WebRTC**:
+- `ci/motor-slackware.sh` passa `-DENABLE_WEB_RTC=OFF` explícito (antes, ficava no padrão
+  do WPE 2.54, que é o mesmo; agora não muda calado se o padrão mudar), com
+  `ENABLE_WEB_RTC=ON` para ligar (outro valor para o script com erro);
+- ligado, a marca do motor no cache vira `wpe-2.54.3-webrtc`, para um motor sem WebRTC já
+  compilado não ser reaproveitado;
+- o job `slackware` do `wpe.yml` passa `ENABLE_WEB_RTC=OFF` explícito ao contêiner.
+
+**Por quê:**
+- o motor fica menor e não depende, ao rodar, da pilha do WebRTC do GStreamer (o
+  `webrtcbin` do gst-plugins-bad, a libnice e o plugin dela, a libsrtp, o SCTP), que o
+  Slackware não traz inteira;
+- a compilação ligada pede ainda o `gstreamer-webrtc-1.0` e o OpenSSL 3
+  (`GStreamerChecks.cmake`);
+- o impacto é só o `RTCPeerConnection`: chamadas de vídeo e P2P pelo navegador.
+  `getUserMedia`, o áudio, o vídeo e o MSE continuam.
+
+**Conferido aqui** (`MOTOR_SO_CONFIGURAR=1`, com o tarball local):
+- com `OFF`: "Disabling USE_GSTREAMER_WEBRTC since ENABLE_WEB_RTC is disabled";
+- com `ON`: `USE_GSTREAMER_WEBRTC ON`, o `gstreamer-webrtc-1.0` 1.28.9 e o OpenSSL 3.5
+  achados;
+- nos dois, nenhuma opção ignorada pelo CMake; `ENABLE_WEB_RTC=talvez` para o script com
+  a mensagem de erro;
+- `bash -n` e `sh -n` nos scripts, e o YAML do workflow lido sem erro.
+
+**Na Jangada:** nada depende do WebRTC. O `enable_webrtc` dos `Settings` (`src/motor.rs`)
+continua ligado: num motor sem WebRTC ele não faz nada, e a página só não acha o
+`RTCPeerConnection` (os sites testam e mostram o aviso deles). Nenhum teste usa o
+WebRTC, e nenhum código Rust mudou.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
    - a alça de redimensionar do canto (7.16);
@@ -1462,8 +1501,7 @@ glove-ui 20; clippy 51/44, sem piora.
    - enviar arquivo (`<input type="file">`);
    - soltar e colar arquivos na página;
    - a inércia do touchpad;
-   - a roda do mouse em degraus, com a rolagem suave, numa página pesada (7.21);
-   - o WebRTC (`ci/medir-wpe.sh`).
+   - a roda do mouse em degraus, com a rolagem suave, num feed de verdade (7.21).
 
    Já conferidos (7.3, 7.5 a 7.7, 7.13, 7.14):
    - a janela redimensionada pela faixa das bordas, sem o efeito elástico;
@@ -1485,14 +1523,13 @@ glove-ui 20; clippy 51/44, sem piora.
    - a compilação inteira do motor WPE, pelo job manual `slackware` do `wpe.yml` (aqui só
      foi até o CMake);
    - o motor junto no `.deb`/`.rpm` para o Debian trixie, o Ubuntu e o Fedora, que não
-     têm o WPE 2.54 com a WPE Platform;
-   - decidir o WebRTC (`-DENABLE_WEB_RTC=ON`) no motor do pacote.
+     têm o WPE 2.54 com a WPE Platform.
 
 ## 1. Estado do Git
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 59 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 60 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6` (0.2.104, 7.17); o `main` do Fabio já está à frente |
 | glove-ui `jangada/redimensionar` (no fork) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), mesclada pelo PR #4; não é mais usada (7.20) |
@@ -1556,7 +1593,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `f55c4b3` | O vazamento de cercas do driver da NVIDIA documentado, com o programa de teste e o rascunho do relato (`DRIVER-NVIDIA.md`) |
 | `d84e733` | O submódulo de volta ao `main` do Fabio, no 0.2.105, depois do PR #4 mesclado (7.20) |
 | `9e6c686` | A roda do mouse em degraus (a rolagem suave) e a auditoria da fluidez e dos rasgos em páginas pesadas (7.21) |
-| (o seguinte) | A terceira recusa de DMA-BUF sem mapeamento para a CPU: o último degrau para a página com o aviso (7.22) |
+| `5dee529` | A terceira recusa de DMA-BUF sem mapeamento para a CPU: o último degrau para a página com o aviso (7.22) |
+| (o seguinte) | O WebRTC fora do motor do pacote: `-DENABLE_WEB_RTC=OFF` explícito no script e no CI, `ENABLE_WEB_RTC=ON` opcional (7.23) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1703,7 +1741,8 @@ Legenda:
 | Copiar imagem | **Feito** | `ui.copy_files`: o glove-ui oferece PNG e o arquivo |
 | Área de transferência da página (Ctrl+C/V no site) | **Pronto** | Copiar e Recortar pelo motor, em qualquer frame (também num iframe de outro site), por uma `WPEClipboard` da display; `execCommand('copy')` e `navigator.clipboard` chegam ao sistema; colar texto e arquivos pelo glove-ui (7.4). Seleção, copiar e colar conferidos no Glove em 2/12 (7.14) |
 | Vídeo | **Pronto** | O YouTube toca; em Full HD (1080p) conferido no Glove em 2/12 (7.14). Medido sem tela: 47% de CPU no `WPEWebProcess`. Avançar o vídeo parava por atestado negado (a página não via mouse), corrigido em 7.18 e conferido no Glove em 3/12 |
-| Áudio, WebRTC, MSE, EME | **Em aberto** | GStreamer ligado ao `libWPEWebKit`; não testados |
+| Áudio, MSE, EME | **Em aberto** | GStreamer ligado ao `libWPEWebKit`; não testados |
+| WebRTC (`RTCPeerConnection`) | **Decidido: fora do pacote** | O motor do pacote sai com `-DENABLE_WEB_RTC=OFF` explícito (7.23): menor, sem a pilha do WebRTC do GStreamer. Falta só o `RTCPeerConnection` (chamadas P2P); `getUserMedia`, áudio e vídeo não mudam. `ENABLE_WEB_RTC=ON` no `ci/motor-slackware.sh` liga, para quem compilar o motor |
 | Corretor ortográfico (pt_BR, en_US) | **Feito** | O WPE do sistema liga o `enchant-2` |
 
 ### 4.4 Interface e composição com o glove-ui

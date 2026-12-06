@@ -16,6 +16,13 @@
 # MOTOR_SO_CONFIGURAR=1: para depois do CMake (confere as opções e as dependências em
 # minutos, sem as horas da compilação) e deixa o log dele em PASTA/cmake.log.
 # MOTOR_CODIGO=ARQUIVO: o código do motor já baixado (conferido pela mesma soma).
+#
+# ENABLE_WEB_RTC=ON: o motor com o WebRTC (RTCPeerConnection, chamadas de vídeo pelo
+# navegador). O padrão é OFF, a decisão do pacote (RELATORIO-PARIDADE-WPE.md, 7.23): ligado,
+# a compilação pede o gstreamer-webrtc-1.0 (gst-plugins-bad) e o OpenSSL 3, e o motor passa
+# a depender, ao rodar, da pilha do WebRTC do GStreamer (o webrtcbin, a libnice e o plugin
+# dela, a libsrtp, o SCTP), que o Slackware não traz inteira; e fica maior. Sem ele, só o
+# RTCPeerConnection falta (getUserMedia, áudio e vídeo continuam).
 set -e
 cd "$(dirname "$0")/.."
 destino=${1:?uso: sh ci/motor-slackware.sh PASTA}
@@ -25,6 +32,11 @@ WEBKIT_SHA256=2779c1b46f88762e8400650271ba14452dc4e30b37059981552d8b562b7d0862
 # O WPE WebKit da mesma versão (a soma é a publicada em wpewebkit.org, no .sums).
 WPE_SHA256=787afd32ae23eac061621465390f44a462e874a9ebaba0b65521d7237fa8a5e4
 tipo=${JANGADA_MOTOR_TIPO:-gtk}
+webrtc=${ENABLE_WEB_RTC:-OFF}
+case $webrtc in
+    ON | OFF) ;;
+    *) echo "motor-slackware.sh: ENABLE_WEB_RTC deve ser ON ou OFF" >&2; exit 1 ;;
+esac
 case $tipo in
     gtk) nome=WebKitGTK; pacote=webkitgtk; soma=$WEBKIT_SHA256; site=https://webkitgtk.org/releases ;;
     wpe) nome="WPE WebKit"; pacote=wpewebkit; soma=$WPE_SHA256; site=https://wpewebkit.org/releases ;;
@@ -53,6 +65,8 @@ motor="$destino/usr/lib/jangada/motor"
 # A marca da árvore: o motor e a versão (o cache do CI de um não serve para o outro).
 marca=$WEBKIT
 [ "$tipo" = wpe ] && marca="wpe-$WEBKIT"
+# Com o WebRTC, outra marca: o motor sem ele (o do cache) não serve.
+[ "$webrtc" = ON ] && marca="$marca-webrtc"
 if [ -f "$motor/VERSAO" ] && [ "$(cat "$motor/VERSAO")" = "$marca" ]; then
     echo "==> Motor $nome $WEBKIT já compilado (cache)"
     exit 0
@@ -98,6 +112,7 @@ cmake -S . -B build -GNinja \
     -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF -DENABLE_MINIBROWSER=OFF -DENABLE_WEBDRIVER=OFF \
     -DENABLE_BUBBLEWRAP_SANDBOX=OFF -DENABLE_GAMEPAD=OFF -DENABLE_SPEECH_SYNTHESIS=OFF -DENABLE_JOURNALD_LOG=OFF \
     -DUSE_LIBBACKTRACE=OFF -DUSE_SYSPROF_CAPTURE=OFF -DUSE_AVIF=OFF \
+    -DENABLE_WEB_RTC="$webrtc" \
     >"$destino/cmake.log" 2>&1 || { tail -60 "$destino/cmake.log"; echo "motor-slackware.sh: o CMake do motor falhou (log em $destino/cmake.log)" >&2; exit 1; }
 # Uma opção que o CMake não conhece (escrita errada, ou que não existe neste porte) passa
 # calada: o aviso dele vai para a saída.

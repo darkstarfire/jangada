@@ -78,9 +78,17 @@ ninja -C build -j $(( $(nproc) / 2 ))     # metade dos núcleos (no mínimo 2)
   bubblewrap. O CMake não ignorou nenhuma das opções passadas. A compilação inteira não
   coube aqui: 4 núcleos e uns 20 GB de disco. Ela roda no job manual `slackware` do
   workflow `wpe.yml`.
-- **O WebRTC vem desligado** no WPE 2.54 (`ENABLE_WEB_RTC` OFF por padrão, e o CMake
-  desliga junto o `USE_GSTREAMER_WEBRTC`). Para tê-lo, passe `-DENABLE_WEB_RTC=ON`; ainda
-  não foi testado com a Jangada.
+- **O WebRTC fica desligado no motor do pacote**: o script passa `-DENABLE_WEB_RTC=OFF`
+  explícito (o padrão do 2.54 é o mesmo), e o CMake desliga junto o `USE_GSTREAMER_WEBRTC`.
+  É a decisão do pacote (RELATORIO-PARIDADE-WPE.md, 7.23): o motor fica menor e sem a pilha
+  do WebRTC do GStreamer (webrtcbin, libnice, libsrtp, SCTP), que o Slackware não traz
+  inteira. Sem ele, só o `RTCPeerConnection` falta (chamadas de vídeo e P2P pelo navegador);
+  `getUserMedia`, áudio e vídeo continuam. **`ENABLE_WEB_RTC=ON`** liga (pede o
+  `gstreamer-webrtc-1.0` e o OpenSSL 3 na compilação; o CMake foi conferido aqui com os dois
+  valores, sem opção ignorada) e muda a marca do motor no cache (`wpe-2.54.3-webrtc`), para
+  um motor sem WebRTC já compilado não ser reaproveitado. O job `slackware` do `wpe.yml`
+  passa `ENABLE_WEB_RTC=OFF` explícito. Um WebRTC ligado ainda não foi testado com a
+  Jangada.
 - **`MOTOR_SO_CONFIGURAR=1`** para o script depois do CMake e deixa o log em
   `PASTA/cmake.log`. **`MOTOR_CODIGO=ARQUIVO`** usa um tarball já baixado, conferido pela
   mesma soma. O `unifdef` só é compilado quando não há um instalado.

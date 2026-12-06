@@ -205,8 +205,12 @@ padrão continua o WebKitGTK:
   anotado (no `.deb`, `debian/control` tem `@MOTOR@`);
 - `ci/motor-slackware.sh` compila o `wpewebkit-2.54.3` (soma do `.sums` de wpewebkit.org)
   com `-DPORT=WPE -DENABLE_WPE_PLATFORM=ON`, sem as plataformas prontas do WPE (Wayland,
-  DRM, headless) nem a API antiga (`-DENABLE_WPE_LEGACY_API=OFF`); a marca do cache é
-  `wpe-VERSÃO`; `ci/slackware.sh` confere os processos `WPE*Process`.
+  DRM, headless) nem a API antiga (`-DENABLE_WPE_LEGACY_API=OFF`) e sem o WebRTC
+  (`-DENABLE_WEB_RTC=OFF` explícito, a decisão do pacote: RELATORIO 7.23; `ENABLE_WEB_RTC=ON`
+  liga, com a marca `wpe-VERSÃO-webrtc`); a marca do cache é `wpe-VERSÃO`; `ci/slackware.sh`
+  confere os processos `WPE*Process`. O `enable_webrtc` dos `Settings` fica ligado: num
+  motor sem WebRTC ele não faz nada, e o `RTCPeerConnection` simplesmente não existe na
+  página (nada na Jangada depende dele).
 - **Não conferido aqui**: a compilação do motor no CI (umas duas horas) e se os pacotes
   `wpewebkit` das distribuições vêm com a WPE Platform ligada (sem ela a Jangada não
   compila: `wpe-platform-2.0` falta). O binário principal **continua** o do WebKitGTK até
