@@ -35,7 +35,8 @@ motor="$motor_raiz/usr/lib/jangada/motor"
 # vale também para o motor que vem do cache.)
 if command -v patchelf >/dev/null 2>&1; then
     # (libexec/webkitgtk-6.0 no WebKitGTK, libexec/wpe-webkit-2.0 no WPE.)
-    for f in "$motor"/libexec/*/* "$motor"/lib/*.so.*; do
+    # (E o plugin srtp do WebRTC, em lib/gstreamer-1.0: ci/srtp-motor.sh.)
+    for f in "$motor"/libexec/*/* "$motor"/lib/*.so.* "$motor"/lib/gstreamer-1.0/*.so; do
         [ -f "$f" ] && [ ! -L "$f" ] && patchelf --set-rpath /usr/lib/jangada/motor/lib "$f"
     done
 else
@@ -70,3 +71,12 @@ for f in $processos; do
         [ -z "$falta" ] || { echo "ERRO: $f não acha (sem o LD_LIBRARY_PATH):"; echo "$falta"; exit 1; }
     fi
 done
+# O WebRTC do motor (ci/motor-slackware.sh): os plugins do GStreamer que ele usa, o srtp do
+# pacote e o resto do Slackware, carregam como a Jangada os carrega (GST_PLUGIN_PATH).
+if [ -f /usr/lib/jangada/motor/lib/gstreamer-1.0/libgstsrtp.so ]; then
+    for p in webrtc nice dtls sctp srtp; do
+        GST_PLUGIN_PATH=/usr/lib/jangada/motor/lib/gstreamer-1.0 gst-inspect-1.0 "$p" >/dev/null 2>&1 \
+            || { echo "ERRO: o WebRTC do motor não acha o plugin $p do GStreamer"; exit 1; }
+    done
+    echo "==> WebRTC do motor: os plugins webrtc, nice, dtls, sctp e srtp carregam"
+fi

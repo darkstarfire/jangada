@@ -17,12 +17,17 @@
 # minutos, sem as horas da compilação) e deixa o log dele em PASTA/cmake.log.
 # MOTOR_CODIGO=ARQUIVO: o código do motor já baixado (conferido pela mesma soma).
 #
-# ENABLE_WEB_RTC=ON: o motor com o WebRTC (RTCPeerConnection, chamadas de vídeo pelo
-# navegador). O padrão é OFF, a decisão do pacote (RELATORIO-PARIDADE-WPE.md, 7.23): ligado,
-# a compilação pede o gstreamer-webrtc-1.0 (gst-plugins-bad) e o OpenSSL 3, e o motor passa
-# a depender, ao rodar, da pilha do WebRTC do GStreamer (o webrtcbin, a libnice e o plugin
-# dela, a libsrtp, o SCTP), que o Slackware não traz inteira; e fica maior. Sem ele, só o
-# RTCPeerConnection falta (getUserMedia, áudio e vídeo continuam).
+# O WebRTC (RTCPeerConnection, chamadas de vídeo pelo navegador) vem ligado
+# (RELATORIO-PARIDADE-WPE.md, 7.25). A compilação pede o gstreamer-webrtc-1.0
+# (gst-plugins-bad) e o OpenSSL 3; ao rodar, o motor usa a pilha do WebRTC do GStreamer:
+# - o webrtcbin, o dtls e o sctp do gst-plugins-bad do Slackware;
+# - o ICE pela libnice do Slackware (o plugin nice vem com ela), no processo da página: sem
+#   a caixa de areia, ele vê a rede de verdade. Sem a librice (USE_LIBRICE=OFF), que o
+#   Slackware não tem; ela só é obrigatória com a caixa de areia;
+# - o SRTP: a libsrtp2 e o plugin srtp, que o Slackware não tem, vão junto no motor
+#   (ci/srtp-motor.sh, que também confere o resto antes da compilação).
+# ENABLE_WEB_RTC=OFF: o motor sem o WebRTC (menor, sem essas dependências; só o
+# RTCPeerConnection falta).
 set -e
 cd "$(dirname "$0")/.."
 destino=${1:?uso: sh ci/motor-slackware.sh PASTA}
@@ -32,7 +37,7 @@ WEBKIT_SHA256=2779c1b46f88762e8400650271ba14452dc4e30b37059981552d8b562b7d0862
 # O WPE WebKit da mesma versão (a soma é a publicada em wpewebkit.org, no .sums).
 WPE_SHA256=787afd32ae23eac061621465390f44a462e874a9ebaba0b65521d7237fa8a5e4
 tipo=${JANGADA_MOTOR_TIPO:-gtk}
-webrtc=${ENABLE_WEB_RTC:-OFF}
+webrtc=${ENABLE_WEB_RTC:-ON}
 case $webrtc in
     ON | OFF) ;;
     *) echo "motor-slackware.sh: ENABLE_WEB_RTC deve ser ON ou OFF" >&2; exit 1 ;;
@@ -65,14 +70,17 @@ motor="$destino/usr/lib/jangada/motor"
 # A marca da árvore: o motor e a versão (o cache do CI de um não serve para o outro).
 marca=$WEBKIT
 [ "$tipo" = wpe ] && marca="wpe-$WEBKIT"
-# Com o WebRTC, outra marca: o motor sem ele (o do cache) não serve.
-[ "$webrtc" = ON ] && marca="$marca-webrtc"
+# Sem o WebRTC, outra marca: um motor não serve no lugar do outro.
+[ "$webrtc" = OFF ] && marca="$marca-sem-webrtc"
 if [ -f "$motor/VERSAO" ] && [ "$(cat "$motor/VERSAO")" = "$marca" ]; then
     echo "==> Motor $nome $WEBKIT já compilado (cache)"
     exit 0
 fi
 rm -rf "$destino"
 mkdir -p "$destino"
+# O SRTP do WebRTC antes do motor: confere as dependências do WebRTC em segundos, e não
+# depois das horas da compilação.
+[ "$webrtc" = ON ] && sh ci/srtp-motor.sh "$destino"
 trab=$(mktemp -d)
 trap 'rm -rf "$trab"' EXIT
 cd "$trab"
@@ -112,7 +120,7 @@ cmake -S . -B build -GNinja \
     -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF -DENABLE_MINIBROWSER=OFF -DENABLE_WEBDRIVER=OFF \
     -DENABLE_BUBBLEWRAP_SANDBOX=OFF -DENABLE_GAMEPAD=OFF -DENABLE_SPEECH_SYNTHESIS=OFF -DENABLE_JOURNALD_LOG=OFF \
     -DUSE_LIBBACKTRACE=OFF -DUSE_SYSPROF_CAPTURE=OFF -DUSE_AVIF=OFF \
-    -DENABLE_WEB_RTC="$webrtc" \
+    -DENABLE_WEB_RTC="$webrtc" -DUSE_LIBRICE=OFF \
     >"$destino/cmake.log" 2>&1 || { tail -60 "$destino/cmake.log"; echo "motor-slackware.sh: o CMake do motor falhou (log em $destino/cmake.log)" >&2; exit 1; }
 # Uma opção que o CMake não conhece (escrita errada, ou que não existe neste porte) passa
 # calada: o aviso dele vai para a saída.

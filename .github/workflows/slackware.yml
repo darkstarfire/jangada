@@ -9,7 +9,7 @@ on:
     tags: ["v*"]
     # Uma correção na receita do Slackware refaz o pacote da versão atual (a do Cargo.toml).
     branches: [master]
-    paths: ["ci/motor-slackware.sh", "ci/slackware.sh", "empacotar-slackware.sh", ".github/workflows/slackware.yml"]
+    paths: ["ci/motor-slackware.sh", "ci/srtp-motor.sh", "ci/slackware.sh", "empacotar-slackware.sh", ".github/workflows/slackware.yml"]
   workflow_dispatch:
     inputs:
       tag:
@@ -44,7 +44,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: motor-slackware
-          key: motor-slackware-${{ hashFiles('ci/motor-slackware.sh') }}
+          key: motor-slackware-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
 
       - name: Liberar espaço (o motor ocupa uns 20 GB compilando)
         run: |
@@ -61,7 +61,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: motor-slackware
-          key: motor-slackware-${{ hashFiles('ci/motor-slackware.sh') }}
+          key: motor-slackware-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
 
       - name: Pôr o pacote na release
         env:

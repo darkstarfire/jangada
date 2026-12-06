@@ -257,6 +257,17 @@ mod tests {
         assert!(!super::motor_do_pacote(&linha("/usr/lib/jangada/motor/lib/libjavascriptcoregtk-6.0.so.1")));
     }
 
+    #[test]
+    fn a_pasta_do_motor_vai_na_frente_uma_vez() {
+        let p = "/usr/lib/jangada/motor/lib/gstreamer-1.0";
+        assert_eq!(super::com_a_pasta("", p).as_deref(), Some(p));
+        assert_eq!(super::com_a_pasta("/opt/gst", p), Some(format!("{p}:/opt/gst")));
+        // Já está (em qualquer posição): fica como está.
+        assert_eq!(super::com_a_pasta(&format!("/opt/gst:{p}"), p), None);
+        // Só a pasta inteira conta, não um prefixo dela.
+        assert_eq!(super::com_a_pasta(&format!("{p}-velho"), p), Some(format!("{p}:{p}-velho")));
+    }
+
     use super::*;
 
     /// Todo texto com tr! tem a tradução em locales/en.po.
@@ -4467,6 +4478,18 @@ fn caber(largura: Option<i32>, altura: Option<i32>) -> (u32, u32) {
 /// Where the engine travels with the Jangada (Slackware: the system has no WebKitGTK).
 const MOTOR_LIB: &str = "/usr/lib/jangada/motor/lib";
 
+/// Where the package keeps the GStreamer plugins of its engine that the system lacks (the
+/// `srtp` of WebRTC on Slackware: `ci/srtp-motor.sh`).
+const MOTOR_GST: &str = "/usr/lib/jangada/motor/lib/gstreamer-1.0";
+
+/// A search path (`a:b:c`) with `pasta` first, or `None` when it is already there.
+fn com_a_pasta(atual: &str, pasta: &str) -> Option<String> {
+    if atual.split(':').any(|p| p == pasta) {
+        return None;
+    }
+    Some(if atual.is_empty() { pasta.to_string() } else { format!("{pasta}:{atual}") })
+}
+
 /// This process loaded its engine library (WebKitGTK or WPE WebKit) from [`MOTOR_LIB`]
 /// (`maps`: the contents of `/proc/self/maps`).
 fn motor_do_pacote(maps: &str) -> bool {
@@ -4487,11 +4510,14 @@ fn main() -> std::process::ExitCode {
     // processes to the other WebKit build, they would not understand each other ("Received
     // invalid message") and the page would stay grey. Still one thread only: changing the
     // environment here is safe.
+    // The GStreamer plugins of the package go the same way (GST_PLUGIN_PATH_1_0, when set,
+    // is the one GStreamer reads instead of GST_PLUGIN_PATH).
     if std::fs::read_to_string("/proc/self/maps").is_ok_and(|m| motor_do_pacote(&m)) {
-        let atual = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
-        if !atual.split(':').any(|p| p == MOTOR_LIB) {
-            let novo = if atual.is_empty() { MOTOR_LIB.to_string() } else { format!("{MOTOR_LIB}:{atual}") };
-            unsafe { std::env::set_var("LD_LIBRARY_PATH", novo) };
+        let gst = if std::env::var_os("GST_PLUGIN_PATH_1_0").is_some() { "GST_PLUGIN_PATH_1_0" } else { "GST_PLUGIN_PATH" };
+        for (var, pasta) in [("LD_LIBRARY_PATH", MOTOR_LIB), (gst, MOTOR_GST)] {
+            if let Some(novo) = com_a_pasta(&std::env::var(var).unwrap_or_default(), pasta) {
+                unsafe { std::env::set_var(var, novo) };
+            }
         }
     }
     // GTK draws the window with OpenGL, not Vulkan. Since GTK 4.16 Vulkan is the default

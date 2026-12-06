@@ -78,17 +78,31 @@ ninja -C build -j $(( $(nproc) / 2 ))     # metade dos núcleos (no mínimo 2)
   bubblewrap. O CMake não ignorou nenhuma das opções passadas. A compilação inteira não
   coube aqui: 4 núcleos e uns 20 GB de disco. Ela roda no job manual `slackware` do
   workflow `wpe.yml`.
-- **O WebRTC fica desligado no motor do pacote**: o script passa `-DENABLE_WEB_RTC=OFF`
-  explícito (o padrão do 2.54 é o mesmo), e o CMake desliga junto o `USE_GSTREAMER_WEBRTC`.
-  É a decisão do pacote (RELATORIO-PARIDADE-WPE.md, 7.23): o motor fica menor e sem a pilha
-  do WebRTC do GStreamer (webrtcbin, libnice, libsrtp, SCTP), que o Slackware não traz
-  inteira. Sem ele, só o `RTCPeerConnection` falta (chamadas de vídeo e P2P pelo navegador);
-  `getUserMedia`, áudio e vídeo continuam. **`ENABLE_WEB_RTC=ON`** liga (pede o
-  `gstreamer-webrtc-1.0` e o OpenSSL 3 na compilação; o CMake foi conferido aqui com os dois
-  valores, sem opção ignorada) e muda a marca do motor no cache (`wpe-2.54.3-webrtc`), para
-  um motor sem WebRTC já compilado não ser reaproveitado. O job `slackware` do `wpe.yml`
-  passa `ENABLE_WEB_RTC=OFF` explícito. Um WebRTC ligado ainda não foi testado com a
-  Jangada.
+- **O WebRTC vem ligado no motor do pacote** (RELATORIO-PARIDADE-WPE.md, 7.25):
+  `-DENABLE_WEB_RTC=ON -DUSE_LIBRICE=OFF`. Sem a caixa de areia (o Slackware não tem o
+  bubblewrap), o ICE fica com a libnice do Slackware, no processo da página, que vê a rede
+  de verdade; a librice, que o Slackware não tem, só é obrigatória com a caixa de areia
+  (como no WPE desta máquina, abaixo). O resto vem do Slackware (o webrtcbin, o dtls e o
+  sctp do `gst-plugins-bad-free`, e o OpenSSL 3), menos o SRTP:
+  - **`ci/srtp-motor.sh`** compila a libsrtp2 2.5.0 (com o OpenSSL, para o AES-GCM) e só o
+    plugin `srtp` do gst-plugins-bad 1.28.9 (os dois conferidos pela soma) e os põe no
+    motor: `lib/libsrtp2.so.1` e `lib/gstreamer-1.0/libgstsrtp.so` (o rpath é o do motor,
+    sem cabeçalhos nem `.pc`). Leva segundos e roda antes do motor: antes, confere pelo
+    `pkg-config` o `gstreamer-webrtc-1.0`, o `gstreamer-rtp-1.0`, o OpenSSL 3 e a libnice
+    (`nice`), e para com a lista do que falta; e confere que o GStreamer do sistema é o
+    1.28 ou mais novo;
+  - a Jangada, com o motor do pacote, põe `lib/gstreamer-1.0` dele no `GST_PLUGIN_PATH`
+    (ou no `GST_PLUGIN_PATH_1_0`, se houver), como já fazia com o `LD_LIBRARY_PATH`;
+  - o `ci/slackware.sh` grava o rpath também no plugin e, depois de instalar o pacote,
+    confere que os plugins `webrtc`, `nice`, `dtls`, `sctp` e `srtp` carregam.
+
+  **`ENABLE_WEB_RTC=OFF`** compila sem o WebRTC (sem essas dependências; só o
+  `RTCPeerConnection` falta), com outra marca no cache (`wpe-2.54.3-sem-webrtc`). O job
+  `slackware` do `wpe.yml` passa `ENABLE_WEB_RTC=ON`; as chaves do cache dos dois
+  workflows incluem o `ci/srtp-motor.sh`. Conferido aqui: o `ci/srtp-motor.sh` inteiro
+  (o plugin carrega, com o `srtpenc` e o `srtpdec`), a mensagem quando falta dependência e
+  o CMake do motor com o WebRTC, sem opção ignorada. Falta a compilação inteira no CI e
+  uma chamada com o motor do pacote.
 - **`MOTOR_SO_CONFIGURAR=1`** para o script depois do CMake e deixa o log em
   `PASTA/cmake.log`. **`MOTOR_CODIGO=ARQUIVO`** usa um tarball já baixado, conferido pela
   mesma soma. O `unifdef` só é compilado quando não há um instalado.

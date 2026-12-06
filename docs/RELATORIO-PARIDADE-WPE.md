@@ -65,9 +65,9 @@ O resumo:
   não lê o buffer (a NVIDIA), a página para com o aviso de abrir com `JANGADA_WPE_SHM=1` ou
   `JANGADA_NO_GPU=1`, em vez de tentar ler uns 1100 quadros por segundo em branco.
 - **O WebRTC** (7.23, 7.24): ligado no WPE desta máquina e conferido (vídeo e canal de
-  dados entre duas conexões, nos dois motores). O motor do pacote (`ci/motor-slackware.sh`)
-  segue com `-DENABLE_WEB_RTC=OFF` explícito por ora, com `ENABLE_WEB_RTC=ON` para ligar;
-  a intenção é ligá-lo também.
+  dados entre duas conexões, nos dois motores). Desde o 7.25, ligado também no motor do
+  pacote (`ci/motor-slackware.sh`): o ICE pela libnice do Slackware, e a libsrtp2 com o
+  plugin `srtp` junto no motor (`ci/srtp-motor.sh`).
 - **Falta:**
   - o arrasto ainda não é suave no Glove, e o vídeo do YouTube fica preto depois de muitos
     redimensionamentos (7.16): a placa de 2 GB enche com o cache de GPU do WebKit, e a
@@ -1524,10 +1524,54 @@ O último caso é um limite do `webrtcbin` do GStreamer ("Balanced bundle policy
 implemented yet"), não do porte: os dois motores falham igual. Os sites de chamada (Meet,
 Jitsi, Discord) usam `max-bundle`.
 
-**Falta:** uma chamada real com câmera e microfone no Glove; e ligar o WebRTC no motor do
-pacote (`ENABLE_WEB_RTC=ON` e a librice no `ci/motor-slackware.sh`; o Slackware não traz
-a libsrtp2 nem a librice, e o motor do pacote, sem a caixa de areia, poderia usar a
-libnice).
+**Falta:** uma chamada real com câmera e microfone no Glove. O WebRTC no motor do pacote
+foi ligado no 7.25.
+
+### 7.25 O WebRTC no motor do pacote
+
+O pedido: levar o WebRTC, conferido no 7.24 no motor desta máquina, ao motor do pacote
+(`ci/motor-slackware.sh`, no contêiner do Slackware -current).
+
+**O que muda:**
+- **O ICE pela libnice, sem a librice.** O motor do pacote é compilado sem a caixa de areia
+  (`-DENABLE_BUBBLEWRAP_SANDBOX=OFF`: o Slackware não tem o bubblewrap), então o processo
+  da página vê a rede de verdade, e a libnice do Slackware (com o plugin `nice`) serve. A
+  librice, obrigatória com a caixa de areia (7.24), não está no Slackware:
+  `-DUSE_LIBRICE=OFF` explícito.
+- **O SRTP junto no motor** (`ci/srtp-motor.sh`, novo). O Slackware não traz a libsrtp2, e
+  o `gst-plugins-bad-free` dele vem sem o plugin `srtp`. O script compila a libsrtp2 2.5.0
+  (com o OpenSSL) e só o plugin `srtp` do gst-plugins-bad 1.28.9, os dois conferidos pela
+  soma, e os põe em `lib/` e `lib/gstreamer-1.0/` do motor. Roda antes da compilação do
+  motor e, antes de baixar qualquer coisa, confere pelo `pkg-config` o resto do WebRTC
+  (`gstreamer-webrtc-1.0`, `gstreamer-rtp-1.0`, OpenSSL 3, `nice`) e que o GStreamer do
+  sistema é o 1.28 ou mais novo, com a lista do que falta.
+- **A Jangada acha o plugin.** Com o motor do pacote (o mesmo teste do `LD_LIBRARY_PATH`),
+  ela põe `/usr/lib/jangada/motor/lib/gstreamer-1.0` na frente do `GST_PLUGIN_PATH` (ou do
+  `GST_PLUGIN_PATH_1_0`, que o GStreamer lê no lugar dele, se houver). Os processos do
+  motor herdam o ambiente. Teste: `a_pasta_do_motor_vai_na_frente_uma_vez`.
+- **O CI:** o `ci/slackware.sh` grava o rpath do motor no plugin e, com o pacote instalado,
+  confere que os plugins `webrtc`, `nice`, `dtls`, `sctp` e `srtp` carregam; o job
+  `slackware` do `wpe.yml` passa `ENABLE_WEB_RTC=ON`; as chaves do cache do motor (no
+  `wpe.yml` e no `slackware.yml`, que usa o mesmo script para o WebKitGTK) incluem o
+  `ci/srtp-motor.sh`. `ENABLE_WEB_RTC=OFF` continua possível, com a marca
+  `…-sem-webrtc`.
+
+**Conferido aqui:**
+- o `ci/srtp-motor.sh` inteiro, em 8 s: o plugin carrega (`gst-inspect-1.0` mostra o
+  `srtpenc` e o `srtpdec`), liga-se à libsrtp2 do motor, que se liga ao `libcrypto` do
+  sistema, e o rpath fica só `/usr/lib/jangada/motor/lib`;
+- a mensagem quando falta dependência (com um `pkg-config` vazio);
+- o `ci/motor-slackware.sh` até o fim do CMake (`MOTOR_SO_CONFIGURAR=1`): o SRTP montado
+  antes, `USE_GSTREAMER_WEBRTC ON` e nenhuma opção ignorada;
+- `bash -n` e `sh -n` nos scripts, e o YAML dos dois workflows.
+
+**Não conferido:** a compilação inteira no contêiner (o job manual `slackware`) e uma
+chamada com o motor do pacote, ou seja, o ICE pela libnice sem a caixa de areia. No WPE
+desta máquina ele não dá para conferir: com a caixa de areia, a libnice só vê o `lo`
+(7.24).
+
+**Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 37, WPE 79,
+glove-ui 20; clippy 51/44, sem piora.
 
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
@@ -1563,13 +1607,15 @@ libnice).
    - a compilação inteira do motor WPE, pelo job manual `slackware` do `wpe.yml` (aqui só
      foi até o CMake);
    - o motor junto no `.deb`/`.rpm` para o Debian trixie, o Ubuntu e o Fedora, que não
-     têm o WPE 2.54 com a WPE Platform.
+     têm o WPE 2.54 com a WPE Platform;
+   - o WebRTC do motor do pacote (7.25) conferido de verdade: a compilação no CI e uma
+     chamada com a libnice, sem a caixa de areia.
 
 ## 1. Estado do Git
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 61 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 62 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6` (0.2.104, 7.17); o `main` do Fabio já está à frente |
 | glove-ui `jangada/redimensionar` (no fork) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), mesclada pelo PR #4; não é mais usada (7.20) |
@@ -1635,7 +1681,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `9e6c686` | A roda do mouse em degraus (a rolagem suave) e a auditoria da fluidez e dos rasgos em páginas pesadas (7.21) |
 | `5dee529` | A terceira recusa de DMA-BUF sem mapeamento para a CPU: o último degrau para a página com o aviso (7.22) |
 | `c6b754f` | O WebRTC fora do motor do pacote: `-DENABLE_WEB_RTC=OFF` explícito no script e no CI, `ENABLE_WEB_RTC=ON` opcional (7.23) |
-| (o seguinte) | O WebRTC ligado no WPE desta máquina, com a librice, e conferido nos dois motores (7.24) |
+| `248c98b` | O WebRTC ligado no WPE desta máquina, com a librice, e conferido nos dois motores (7.24) |
+| (o seguinte) | O WebRTC ligado no motor do pacote: a libnice do Slackware, a libsrtp2 e o plugin `srtp` junto no motor (`ci/srtp-motor.sh`), o `GST_PLUGIN_PATH` da Jangada (7.25) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1783,7 +1830,7 @@ Legenda:
 | Área de transferência da página (Ctrl+C/V no site) | **Pronto** | Copiar e Recortar pelo motor, em qualquer frame (também num iframe de outro site), por uma `WPEClipboard` da display; `execCommand('copy')` e `navigator.clipboard` chegam ao sistema; colar texto e arquivos pelo glove-ui (7.4). Seleção, copiar e colar conferidos no Glove em 2/12 (7.14) |
 | Vídeo | **Pronto** | O YouTube toca; em Full HD (1080p) conferido no Glove em 2/12 (7.14). Medido sem tela: 47% de CPU no `WPEWebProcess`. Avançar o vídeo parava por atestado negado (a página não via mouse), corrigido em 7.18 e conferido no Glove em 3/12 |
 | Áudio, MSE, EME | **Em aberto** | GStreamer ligado ao `libWPEWebKit`; não testados |
-| WebRTC (`RTCPeerConnection`) | **Pronto no motor do sistema; fora do pacote por ora** | No WPE desta máquina (pacote `-3`, com a librice), duas conexões na mesma página trocam vídeo VP8 e o canal de dados, como no WebKitGTK (7.24). O motor do pacote sai com `-DENABLE_WEB_RTC=OFF` (7.23), com `ENABLE_WEB_RTC=ON` para ligar. Limite do GStreamer, igual nos dois motores: com a política padrão (`balanced`), vídeo e dados juntos não conectam; com `max-bundle` (a dos sites de chamada), sim. Falta uma chamada real com câmera e microfone no Glove |
+| WebRTC (`RTCPeerConnection`) | **Pronto no motor do sistema; ligado no pacote, sem conferir** | No WPE desta máquina (pacote `-3`, com a librice), duas conexões na mesma página trocam vídeo VP8 e o canal de dados, como no WebKitGTK (7.24). O motor do pacote passou a sair com o WebRTC (7.25): o ICE pela libnice do Slackware (sem a caixa de areia), a libsrtp2 e o plugin `srtp` junto no motor (`ci/srtp-motor.sh`); a receita do SRTP e o CMake conferidos aqui, a compilação inteira e uma chamada com ele não. Limite do GStreamer, igual nos dois motores: com a política padrão (`balanced`), vídeo e dados juntos não conectam; com `max-bundle` (a dos sites de chamada), sim. Falta uma chamada real com câmera e microfone no Glove |
 | Corretor ortográfico (pt_BR, en_US) | **Feito** | O WPE do sistema liga o `enchant-2` |
 
 ### 4.4 Interface e composição com o glove-ui

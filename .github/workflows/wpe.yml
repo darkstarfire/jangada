@@ -124,7 +124,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: motor-slackware
-          key: motor-slackware-wpe-${{ hashFiles('ci/motor-slackware.sh') }}
+          key: motor-slackware-wpe-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
 
       - name: Liberar espaço (o motor ocupa uns 20 GB compilando)
         run: |
@@ -132,15 +132,15 @@ jobs:
           df -h /
 
       - name: Compilar, empacotar e conferir (Slackware -current, motor WPE)
-        # O WebRTC fica de fora do motor do pacote (ci/motor-slackware.sh, ENABLE_WEB_RTC).
-        run: docker run --rm -e JANGADA_MOTOR_TIPO=wpe -e ENABLE_WEB_RTC=OFF -v "$PWD:/src" -w /src aclemons/slackware:current sh ci/slackware.sh
+        # Com o WebRTC (ci/motor-slackware.sh, ENABLE_WEB_RTC; o SRTP em ci/srtp-motor.sh).
+        run: docker run --rm -e JANGADA_MOTOR_TIPO=wpe -e ENABLE_WEB_RTC=ON -v "$PWD:/src" -w /src aclemons/slackware:current sh ci/slackware.sh
 
       - name: Guardar o motor no cache
         if: always() && steps.motor.outputs.cache-hit != 'true' && hashFiles('motor-slackware/usr/lib/jangada/motor/VERSAO') != ''
         uses: actions/cache/save@v4
         with:
           path: motor-slackware
-          key: motor-slackware-wpe-${{ hashFiles('ci/motor-slackware.sh') }}
+          key: motor-slackware-wpe-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
 
       - uses: actions/upload-artifact@v4
         with:
