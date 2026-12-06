@@ -248,33 +248,38 @@ pub fn ligar_soltar(view: &WebView) {
         // saber que vêm arquivos (o Telegram mostra a área de soltar no dragenter).
         if v.is_empty() { vec![(String::new(), "application/octet-stream".into())] } else { v }
     };
+    // A página vem do próprio alvo (o widget dele), não de uma cópia guardada no sinal: a
+    // página segurava o alvo, que segurava a página, e ela nunca saía da memória depois de
+    // a aba fechar.
+    let pagina = |t: &gtk::DropTarget| t.widget().and_then(|w| w.downcast::<WebView>().ok());
     let escala = |v: &WebView| {
         let z = v.zoom_level();
         if z > 0.0 { z } else { 1.0 }
     };
     {
-        let v = view.clone();
         alvo.connect_enter(move |t, x, y| {
+            let Some(v) = pagina(t) else { return gdk::DragAction::empty() };
             let z = escala(&v);
             entregar(&v, &script("dragenter", &[], &nomes(t), x / z, y / z), |_| {});
             gdk::DragAction::COPY
         });
     }
     {
-        let v = view.clone();
         alvo.connect_motion(move |t, x, y| {
+            let Some(v) = pagina(t) else { return gdk::DragAction::empty() };
             let z = escala(&v);
             entregar(&v, &script("dragover", &[], &nomes(t), x / z, y / z), |_| {});
             gdk::DragAction::COPY
         });
     }
+    alvo.connect_leave(move |t| {
+        if let Some(v) = pagina(t) {
+            entregar(&v, &script("dragleave", &[], &[], -1.0, -1.0), |_| {});
+        }
+    });
     {
-        let v = view.clone();
-        alvo.connect_leave(move |_| entregar(&v, &script("dragleave", &[], &[], -1.0, -1.0), |_| {}));
-    }
-    {
-        let v = view.clone();
-        alvo.connect_drop(move |_, valor, x, y| {
+        alvo.connect_drop(move |t, valor, x, y| {
+            let Some(v) = pagina(t) else { return false };
             let Ok(l) = valor.get::<gdk::FileList>() else { return false };
             let (caminhos, enderecos) = locais(&l);
             if caminhos.is_empty() {
@@ -286,7 +291,6 @@ pub fn ligar_soltar(view: &WebView) {
                 return false;
             }
             let z = escala(&v);
-            let v = v.clone();
             glib::MainContext::default().spawn_local(async move {
                 let arquivos = gio::spawn_blocking(move || ler(&caminhos)).await.unwrap_or_default();
                 if !arquivos.is_empty() {

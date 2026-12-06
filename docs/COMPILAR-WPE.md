@@ -402,6 +402,11 @@ num compositor sem tela sem tomar o `wayland-0`.
    que o `WAYLAND_DISPLAY` seja o do Glove (seção 4.4).
 5. Para medir sem tela: um compositor headless, com a trava do `wayland-0` segura antes
    (`ci/medir-wpe.sh`).
+6. A higiene de recursos (a parte 4 da Regra Manteiga, `PORTE-WPE.md` seção 0): abrir e
+   fechar dezenas de abas (Ctrl+T, Ctrl+W) não muda os descritores de
+   `/proc/$(pidof jangada)/fd` (nenhum `/dmabuf:` a mais por aba) nem a memória (`VmRSS`
+   em `/proc/PID/status`). Um número que cresce a cada aba é uma página que ficou viva
+   depois de fechada (RELATORIO 7.26).
 
 ## 6. Armadilhas conhecidas
 

@@ -956,7 +956,7 @@ impl LacoGlib {
         }
         let (pedir, pedidos) = std::sync::mpsc::channel::<(Vec<glib::ffi::GPollFD>, i32)>();
         let (devolver, voltou) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("jangada-glib-poll".into())
             .spawn(move || {
                 use std::io::Write;
@@ -968,8 +968,13 @@ impl LacoGlib {
                     }
                     let _ = (&escrever).write(&[1]);
                 }
-            })
-            .ok()?;
+            });
+        if thread.is_err() {
+            // Sem a thread, a batida continua: o contexto volta a ser de quem o pegar.
+            // SAFETY: o `acquire` acima deu certo nesta thread.
+            unsafe { glib::ffi::g_main_context_release(glib::ffi::g_main_context_default()) };
+            return None;
+        }
         let mut l = LacoGlib { pipe: ler, pedir, voltou, fds: Vec::new(), prioridade: 0, trabalho: Cell::new(false) };
         l.armar();
         Some(l)

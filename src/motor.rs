@@ -622,10 +622,8 @@ pub fn extensoes_no_inicio(view: &WebView) {
     let mut novos = Vec::new();
     for (ext, mundo, codigo) in extensoes::scripts_no_inicio() {
         if ucm.register_script_message_handler(&mundo, Some(&mundo)) {
-            let (v, e) = (view.clone(), ext.clone());
-            ucm.connect_script_message_received(Some(&mundo), move |_, valor| {
-                ponte::pedido(ponte::Origem::Conteudo { view: v.clone(), ext: e.clone() }, &valor.to_str());
-            });
+            let e = ext.clone();
+            ao_receber(&ucm, &mundo, view, move |v, texto| ponte::pedido(ponte::Origem::Conteudo { view: v.clone(), ext: e.clone() }, texto));
         }
         let s = wk::UserScript::for_world(&codigo, UserContentInjectedFrames::TopFrame, wk::UserScriptInjectionTime::Start, &mundo, &[], &[]);
         ucm.add_script(&s);
@@ -1152,11 +1150,22 @@ fn ligar(p: &Shared, view: &WebView) {
     // As mensagens dos scripts da Jangada (o mundo isolado) e as das páginas de extensão
     // abertas na aba (o canal delas só passa a existir quando a aba abre uma).
     if let Some(ucm) = view.user_content_manager() {
-        let v = view.clone();
-        ucm.connect_script_message_received(Some(MUNDO), move |_, valor| mensagem(&v, &valor.to_str()));
-        let v = view.clone();
-        ucm.connect_script_message_received(Some(CANAL_PAGINAS), move |_, valor| pedido_de_pagina(&v, &valor.to_str()));
+        ao_receber(&ucm, MUNDO, view, mensagem);
+        ao_receber(&ucm, CANAL_PAGINAS, view, pedido_de_pagina);
     }
+}
+
+/// Liga o canal `canal` do gerente de scripts da página `dono` a `f`, que recebe a página e
+/// o texto da mensagem. Com uma referência fraca: o gerente é da página, e uma forte (a
+/// página segurando o gerente, que segura o sinal, que segura a página) a deixava viva
+/// depois de a aba fechar, com o último quadro (no WPE, um DMA-BUF a mais por aba fechada).
+fn ao_receber<O: IsA<glib::Object>>(ucm: &UserContentManager, canal: &str, dono: &O, f: impl Fn(&O, &str) + 'static) {
+    let fraco = dono.downgrade();
+    ucm.connect_script_message_received(Some(canal), move |_, valor| {
+        if let Some(d) = fraco.upgrade() {
+            f(&d, &valor.to_str());
+        }
+    });
 }
 
 /// Um pedido de uma página de extensão (numa aba ou na janelinha): a extensão é a do
@@ -1202,12 +1211,7 @@ pub fn janelinha(e: &Extensao, caminho: &str) -> Option<WebView> {
     // Uma referência fraca: a janelinha abre e fecha muitas vezes, e uma forte (a página
     // segurando o canal que segura a página) a deixaria na memória para sempre.
     if let Some(ucm) = view.user_content_manager() {
-        let v = view.downgrade();
-        ucm.connect_script_message_received(Some(CANAL_PAGINAS), move |_, valor| {
-            if let Some(v) = v.upgrade() {
-                pedido_de_pagina(&v, &valor.to_str());
-            }
-        });
+        ao_receber(&ucm, CANAL_PAGINAS, &view, pedido_de_pagina);
     }
     // Ir para outra página da extensão (ou para um site) dentro da janelinha pode; uma
     // página de outra extensão, só se acessível.
@@ -1352,10 +1356,8 @@ fn scripts_das_extensoes(view: &WebView, url: &str) {
     let pagina = abas_abertas().into_iter().find(|p| &p.borrow().view == view);
     for (ext, mundo, partes) in todas {
         if ucm.register_script_message_handler(&mundo, Some(&mundo)) {
-            let (v, e) = (view.clone(), ext.clone());
-            ucm.connect_script_message_received(Some(&mundo), move |_, valor| {
-                ponte::pedido(ponte::Origem::Conteudo { view: v.clone(), ext: e.clone() }, &valor.to_str());
-            });
+            let e = ext.clone();
+            ao_receber(&ucm, &mundo, view, move |v, texto| ponte::pedido(ponte::Origem::Conteudo { view: v.clone(), ext: e.clone() }, texto));
         }
         if let Some(p) = &pagina {
             let mut p = p.borrow_mut();
@@ -1976,5 +1978,28 @@ impl crate::motor_comum::PaginaWeb for WebView {
     }
     fn encerrar(&self) {
         self.terminate_web_process();
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// O canal de mensagens não segura a página: fechada a aba, ela sai da memória (antes,
+    /// cada aba fechada deixava a página e o último quadro vivos).
+    #[test]
+    fn o_canal_de_mensagens_nao_segura_a_pagina() {
+        let ucm = UserContentManager::new();
+        let dono = glib::Object::new::<glib::Object>();
+        let fraco = dono.downgrade();
+        let recebidas = Rc::new(Cell::new(0));
+        let r = recebidas.clone();
+        ao_receber(&ucm, "jangadaTeste", &dono, move |_, _| r.set(r.get() + 1));
+        assert_eq!(dono.ref_count(), 1, "o sinal guardou uma referência forte");
+        drop(dono);
+        assert!(fraco.upgrade().is_none(), "a página continuou viva");
+        // O gerente segue vivo (o motor ainda o tem) e o sinal não faz nada sem a página.
+        assert_eq!(recebidas.get(), 0);
+        drop(ucm);
     }
 }

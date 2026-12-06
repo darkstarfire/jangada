@@ -16,6 +16,34 @@ prontos (`WPEBuffer`). Com isso a página entra na janela Wayland do glove-ui se
 
 ---
 
+## 0. A Regra Manteiga
+
+O critério de fluidez e integridade de todo o porte: nenhuma análise, correção ou
+otimização está concluída sem mostrar, por medida, inspeção do ciclo de vida ou teste,
+que cumpre as quatro partes.
+
+1. **Fluidez contínua (zero trancos).** A rolagem (a roda do mouse em degraus, o touchpad
+   em pixels), as animações, a troca de abas e o redimensionamento andam suaves e
+   proporcionais, sem saltos, engasgos nem eventos acumulados no laço principal. Como se
+   mede: os quadros do `requestAnimationFrame` e os de quanto a página andou em cada um
+   (RELATORIO 7.21), e o ritmo da GPU (`JANGADA_WPE_DEBUG=1`: quadros/s e o maior
+   intervalo).
+2. **Integridade visual (zero rasgos).** Nenhum quadro incompleto vai para a tela, nenhum
+   buffer em voo é reusado antes de o compositor soltá-lo, e nenhuma cópia pela CPU
+   acontece ao mesmo tempo que o motor desenha. Como se garante: o buffer só volta ao
+   motor no `wl_buffer.release` (e o `buffer_rendered` no `frame` do compositor); a cerca
+   de render do motor é a sincronização implícita do DMA-BUF (3.4, RELATORIO 7.21).
+3. **Falha determinística (zero laço em falso).** Um caminho de aceleração ou um recurso
+   que falha sem volta é encerrado com um diagnóstico claro e a CPU parada, nunca tentado
+   de novo a cada quadro. Exemplo: a terceira recusa de DMA-BUF sem mapeamento para a CPU
+   (`gpu::Modo::SemCaminho`, RELATORIO 7.22).
+4. **Higiene de recursos (zero vazamento).** Ponteiros da FFI, referências GObject/GLib,
+   buffers gráficos e descritores são soltos por inteiro e sempre no mesmo ponto, ao
+   encerrar ou ao mudar de estado. Como se confere: abrir e fechar dezenas de abas e olhar
+   os descritores (`/proc/PID/fd`, por tipo), a memória e se a página (`WebView`) e a
+   janela do motor (`GloveView`) são finalizadas (RELATORIO 7.26). As garantias de cada
+   recurso estão em 3.6.
+
 ## 1. Auditoria da Jangada
 
 ### 1.1 Dependências do motor (`Cargo.toml`, `Cargo.lock`)
@@ -580,13 +608,43 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
 
 ---
 
+### 3.6 O ciclo de vida dos recursos
+
+O que cada recurso tem de dono, e onde ele é solto (a parte 4 da Regra Manteiga,
+conferida na auditoria do RELATORIO 7.26):
+
+- **A página (`WebView`) e a janela do motor (`GloveView`).** A aba (`Pagina`) tem a única
+  referência forte que a Jangada guarda. Nenhum sinal guarda uma: os canais de mensagens
+  do `UserContentManager` (`motor::ao_receber`), o soltar arquivos do GTK (a página vem do
+  widget do `DropTarget`) e as listas da janela (`Lugar::paginas`, os quadros guardados,
+  a lista do `<select>`, o escolher arquivo, a entrada) usam referências fracas. Ao fechar
+  (`motor::fechar_pagina`): o processo da página encerra (se for só dela) e o `run_dispose`
+  solta os sinais da própria página; a página é finalizada em seguida, e com ela a
+  `GloveView`, o último buffer e o descritor dele.
+- **Os buffers do motor (`WPEBuffer`, DMA-BUF e SHM).** Os descritores são do buffer (a
+  cerca de render é um `UnixFileDescriptor` dele: a Jangada só a toma com
+  `take_rendering_fence` e a fecha na hora, num `OwnedFd`). O `wl_buffer` de cada um é
+  destruído quando o motor solta o buffer (`add_weak_ref_notify_local` → `limpar_soltos`),
+  quando a criação chega depois de a aba fechar (`guardar_o_criado`) e quando a aba sai
+  (`Gpu::remover`, com a subsuperfície, o viewport e a superfície). O que o motor usa para
+  a CPU (`import_to_pixels`) é copiado para um `Pixmap` e o buffer volta a ele.
+- **Os descritores da Jangada.** O pipe do laço da GLib (`LacoGlib`, dois `File`s com
+  `O_CLOEXEC`), a tabela de formatos do compositor (um `File` lido com `pread` e fechado), a
+  cerca (`OwnedFd`). Nenhum `RawFd` fica sem dono.
+- **As threads.** A do `poll` da GLib (sai quando o canal fecha; se ela não nasce, o
+  contexto da GLib é solto e a batida continua), a do ritmo (`jangada-ritmo`: o `dispose`
+  do observador a acorda e espera ela sair antes de o objeto sumir) e as de rede e disco
+  (escudos, torrent), que só falam com a janela por canais e travas. As travas são lidas
+  mesmo envenenadas (`unwrap_or_else(into_inner)`): uma thread que cai não derruba a
+  janela.
+
 ## 4. Estado (branch `jangada-WPEWebKit`, com o `master` até `2ed8df3`)
 
 ### O que compila e roda (conferido nesta máquina, WPE 2.54.3 instalado)
-- `cargo test` (padrão, WebKitGTK): limpo, 34 testes passando. glove-ui
-  (`cargo test -p glove-ui`, com e sem a feature `gtk`): limpo, 13 testes passando.
+- Os quatro builds (WebKitGTK e WPE, depuração e release) sem avisos; `cargo test`:
+  39 testes no WebKitGTK, 81 no WPE e 20 no glove-ui, todos passando (RELATORIO 7.26).
 - `cargo build --no-default-features --features motor-wpe`: o **navegador inteiro**
-  (`jangada`) no WPE, sem erros nem avisos; `cargo test` do mesmo: 48 testes passando.
+  (`jangada`) no WPE.
 - `jangada --private https://example.com` (WPE) abre pelo caminho da GPU: a página na
   área de 1100×688 pontos embaixo das barras da Jangada, quadros `XR24` +
   `INTEL_Y_TILED_CCS` de 1375×860 px.

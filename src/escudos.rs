@@ -210,17 +210,17 @@ fn ligados() -> bool {
 
 /// Os escudos valem neste site?
 pub fn valem(site_: &str) -> bool {
-    ligados() && !site_.is_empty() && !fora().read().unwrap().contains(site_)
+    ligados() && !site_.is_empty() && !fora().read().unwrap_or_else(|e| e.into_inner()).contains(site_)
 }
 
 /// Relê a lista dos sites sem escudos (depois de mudar fora daqui).
 pub fn recarregar_fora() {
-    *fora().write().unwrap() = crate::ajustes::escudos_fora();
+    *fora().write().unwrap_or_else(|e| e.into_inner()) = crate::ajustes::escudos_fora();
 }
 
 /// Liga ou desliga os escudos num site (grava a lista).
 pub fn alternar_site(site_: &str) {
-    let mut f = fora().write().unwrap();
+    let mut f = fora().write().unwrap_or_else(|e| e.into_inner());
     if !f.remove(site_) {
         f.insert(site_.to_string());
     }

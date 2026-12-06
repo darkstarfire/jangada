@@ -7,6 +7,10 @@ da sincronização do glove-ui com o upstream (7.13) e do redimensionamento da j
 commit `0dc52f1`. Para compilar e rodar o porte (o WPE WebKit, as dependências, os
 comandos, as variáveis de ambiente e as armadilhas): `docs/COMPILAR-WPE.md`.
 
+Todo o trabalho segue a **Regra Manteiga** (`docs/PORTE-WPE.md`, seção 0): fluidez
+contínua, integridade visual, falha determinística e higiene de recursos, cada mudança
+comprovada por medida, inspeção do ciclo de vida ou teste.
+
 O resumo:
 - **Pronto:** o navegador inteiro compila e abre no WPE (`--no-default-features
   --features motor-wpe`): abas, janela privada, extensões, escudos, downloads, senhas,
@@ -68,6 +72,12 @@ O resumo:
   dados entre duas conexões, nos dois motores). Desde o 7.25, ligado também no motor do
   pacote (`ci/motor-slackware.sh`): o ICE pela libnice do Slackware, e a libsrtp2 com o
   plugin `srtp` junto no motor (`ci/srtp-motor.sh`).
+- **A auditoria de todo o código** (7.26), sob a Regra Manteiga: cada aba fechada deixava
+  a página inteira viva (os dois motores; no WPE, com um DMA-BUF a mais por aba). Agora o
+  `WebView` e a `GloveView` são finalizados ao fechar, e 40 abas abertas e fechadas não
+  mudam os descritores nem a memória. Também: as travas do torrent e dos escudos não
+  derrubam mais a janela depois de um pânico, e o laço da GLib solta o contexto se a
+  thread dele não nasce.
 - **Falta:**
   - o arrasto ainda não é suave no Glove, e o vídeo do YouTube fica preto depois de muitos
     redimensionamentos (7.16): a placa de 2 GB enche com o cache de GPU do WebKit, e a
@@ -1573,6 +1583,83 @@ desta máquina ele não dá para conferir: com a caixa de areia, a libnice só v
 **Verificação:** sem avisos nos builds (GTK e WPE, debug e release); testes GTK 37, WPE 79,
 glove-ui 20; clippy 51/44, sem piora.
 
+### 7.26 A auditoria de todo o código sob a Regra Manteiga
+
+O pedido: auditar todo o código da Jangada (`src/`, `ci/` e a ligação com o glove-ui) atrás
+de vazamentos de memória e de descritores, falhas de ciclo de vida da FFI, do GObject e do
+Wayland, corridas, `unwrap`/`expect` perigosos e defeitos latentes, sob a Regra Manteiga
+(`PORTE-WPE.md`, seção 0), e conferir tudo de forma dinâmica.
+
+**Como foi feito:**
+- **Estático:** os 53 blocos `unsafe` (cada um com a posse do que toca), os `unwrap`/`expect`
+  fora dos testes, as travas (`Mutex`, `RwLock`), as threads, os descritores (`OwnedFd`,
+  `from_raw_fd`, a cerca de render: o `WPEBuffer` é dono dela, conferido no código do WPE
+  2.54.3) e cada sinal que guarda a página (`view.clone()` dentro de um `connect_*`).
+- **Dinâmico:** um script abre e fecha 40 abas (Ctrl+T, Ctrl+W, pelo teclado virtual do
+  labwc sem tela) e anota, a cada 10, os descritores da Jangada (por tipo), a memória, as
+  threads e os processos de página; e, numa versão instrumentada só para isso, se o
+  `WebView` e a `GloveView` de cada aba eram finalizados.
+
+**Defeitos encontrados e corrigidos:**
+
+1. **Cada aba fechada deixava a página inteira viva** (os dois motores). Medido: no WPE, um
+   descritor `/dmabuf:` a mais por aba (75 → 105 em 30 ciclos), porque a `GloveView` ficava
+   com o último buffer; a instrumentação mostrou 7 `GloveView` vivas com uma aba aberta, e
+   o `WebView` fechado com 5 referências (9 no WebKitGTK), nunca finalizado. As causas:
+   - os canais de mensagens do `UserContentManager` (o mundo da Jangada, o das páginas de
+     extensão e o dos scripts de conteúdo) guardavam a página: a página segura o gerente,
+     o gerente o sinal, o sinal a página. O `run_dispose` da página solta os sinais dela,
+     não os do gerente. Agora todos passam por `motor::ao_receber`, com referência fraca
+     (a janelinha já fazia assim, à mão);
+   - no WebKitGTK, também o soltar arquivos (`arquivos::ligar_soltar`): os quatro sinais
+     do `DropTarget` guardavam a página. Agora a página vem do widget do próprio alvo.
+
+   Depois: o `WebView` e a `GloveView` são finalizados ao fechar a aba, e os 40 ciclos não
+   mudam nada:
+
+   | | descritores (ciclo 0 → 40) | memória da Jangada (10 → 40) |
+   |---|---|---|
+   | WPE, antes | 75 → 105 em 30 ciclos (+1 DMA-BUF por aba) | — |
+   | WPE, depois | 74 → 74 (73 cinco segundos depois) | 269 028 → 268 984 kB |
+   | WebKitGTK, depois | 83 → 85 → 83 | 472 312 → 472 656 kB |
+
+   No WebKitGTK os descritores não cresciam antes (o quadro não fica com a página), mas a
+   página vazava do mesmo jeito. Teste: `o_canal_de_mensagens_nao_segura_a_pagina` (com uma
+   referência forte, ele falha).
+2. **Uma thread que caísse segurando uma trava derrubava a janela.** As listas do torrent
+   (`LISTA`, `ERRO`, `LENDO`) e a dos sites sem escudos (`RwLock`) eram lidas com
+   `.unwrap()`: um pânico numa linha à parte envenenava a trava, e a próxima leitura (a
+   janela, de segundo em segundo) entrava em pânico também. Agora são lidas mesmo
+   envenenadas (os dados são sempre inteiros); e o `LENDO` do torrent volta a `false` num
+   `Drop`, também num pânico (antes a lista nunca mais era relida). Teste:
+   `a_trava_envenenada_continua_lendo`.
+3. **O laço da GLib não soltava o contexto se a thread do `poll` não nascesse.** O
+   `g_main_context_acquire` ficava pego e a batida, que assume no lugar, não o tinha. Agora
+   ele é solto (`g_main_context_release`) antes de voltar.
+
+**Conferido e sem defeito:**
+- os buffers e descritores da GPU (`wl_buffer` destruído quando o motor solta o buffer,
+  quando a criação chega depois de a aba fechar e quando a aba sai; a cerca fechada num
+  `OwnedFd`; a tabela de formatos lida com `pread` num `File`);
+- os `unwrap` que sobram fora dos testes (em `gpu.rs`) vêm depois de conferir que há valor;
+- a thread do ritmo (o `dispose` a acorda e espera) e as travas dela (já toleravam o
+  envenenamento);
+- a janelinha das extensões (referências fracas desde antes) e as listas da janela do WPE
+  (todas fracas);
+- o `clippy`: os 51/44 avisos são de estilo (`if` aninhados que dá para juntar, `&` a
+  mais), nenhum de recurso ou de correção. Aplicados à força, os `if` juntados ficavam com
+  o recuo errado (o projeto não usa o `rustfmt`), então ficaram como estão.
+
+**Fica como risco conhecido (só com extensões):** uma mensagem de extensão cujo ouvinte
+aceitou responder e nunca respondeu (`ponte::ESPERAS`) guarda a resposta pendente até a
+Jangada fechar, como uma porta aberta no Chrome.
+
+**Regra Manteiga:** a parte 4 (higiene de recursos) pela medida acima; as partes 1 a 3
+(fluidez, quadros inteiros, falha sem laço em falso) seguem como medidas no 7.21 e no 7.22:
+as correções não tocam o caminho dos quadros (só quem segura a página e as travas).
+
+**Verificação:** os quatro builds (WebKitGTK e WPE, depuração e release) sem nenhum aviso; os testes passam (39 no WebKitGTK, 81 no WPE, 20 no glove-ui; dois novos: `o_canal_de_mensagens_nao_segura_a_pagina` e `a_trava_envenenada_continua_lendo`); o `clippy` não piorou (51 no WebKitGTK, 44 no WPE; o glove-ui não mudou, 35).
+
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
    - a alça de redimensionar do canto (7.16);
@@ -1615,7 +1702,7 @@ glove-ui 20; clippy 51/44, sem piora.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 62 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 63 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6` (0.2.104, 7.17); o `main` do Fabio já está à frente |
 | glove-ui `jangada/redimensionar` (no fork) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), mesclada pelo PR #4; não é mais usada (7.20) |
@@ -1682,7 +1769,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `5dee529` | A terceira recusa de DMA-BUF sem mapeamento para a CPU: o último degrau para a página com o aviso (7.22) |
 | `c6b754f` | O WebRTC fora do motor do pacote: `-DENABLE_WEB_RTC=OFF` explícito no script e no CI, `ENABLE_WEB_RTC=ON` opcional (7.23) |
 | `248c98b` | O WebRTC ligado no WPE desta máquina, com a librice, e conferido nos dois motores (7.24) |
-| (o seguinte) | O WebRTC ligado no motor do pacote: a libnice do Slackware, a libsrtp2 e o plugin `srtp` junto no motor (`ci/srtp-motor.sh`), o `GST_PLUGIN_PATH` da Jangada (7.25) |
+| `b5b2ba5` | O WebRTC ligado no motor do pacote: a libnice do Slackware, a libsrtp2 e o plugin `srtp` junto no motor (`ci/srtp-motor.sh`), o `GST_PLUGIN_PATH` da Jangada (7.25) |
+| (o seguinte) | A auditoria de todo o código sob a Regra Manteiga: a página que ficava viva depois de fechar a aba (um DMA-BUF a mais por aba no WPE), as travas envenenadas e o contexto da GLib (7.26) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1854,6 +1942,7 @@ Legenda:
 | CPU com animação simples | **Pronto** | Release (Intel): 61 quadros/s, Jangada 3%, `WPEWebProcess` 7%. Depuração (NVIDIA, 7.2): 60,8 quadros/s, 14% |
 | CPU com a página parada | **Pronto** | 0 tiques em 8 s (a GLib no laço do glove-ui) |
 | CPU em página real | **Parcial** | YouTube sem tela: Jangada 1%. Rolagem rápida nos comentários (7.6): o processo da página com 122–125% de CPU e ~1 GB em release, contra 141–150% e 1,5–1,7 GB no WebKitGTK. 1080p e WebRTC com a tela acesa ainda não medidos |
+| Recursos ao fechar a aba (memória, descritores) | **Pronto** | A página (`WebView`) e a janela do motor (`GloveView`) são finalizadas ao fechar a aba; 40 abas abertas e fechadas não mudam os descritores (74) nem a memória da Jangada, nos dois motores. Antes, cada aba fechada ficava viva (no WPE, com um DMA-BUF) (7.26) |
 | Build release medido | **Pronto** | 9 min 39 s, 21 MB, sem avisos |
 | `WPEScreen` / `WPEScreenSyncObserver` | **Feito** | `src/wpe/ritmo.rs`: o vblank da placa quando o compositor diz o tamanho físico; senão, o ritmo e a fase do compositor (`Ui::screen()` e a hora do `frame`); `JANGADA_WPE_RITMO=temporizador` volta ao de 60 Hz do WebKit. Sem tela: a 144 Hz, 149 quadros/s contra 60 com o temporizador (7.8). A fase volta à grade depois da volta do relógio do compositor (7.12). Falta conferir no Glove com a tela acesa |
 | Sincronização explícita | **Em aberto** | O Glove não tem `wp_linux_drm_syncobj_v1`; segue a implícita do DMA-BUF |

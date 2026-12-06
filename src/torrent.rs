@@ -115,10 +115,10 @@ pub fn mandar(p: Value) {
         if garantir() {
             let r = pedir(&p);
             if let Some(e) = r.as_ref().and_then(|r| r.get("erro")).and_then(|e| e.as_str()) {
-                ERRO.lock().unwrap().replace(e.to_string());
+                travar(&ERRO).replace(e.to_string());
             }
         } else {
-            ERRO.lock().unwrap().replace(glove_config::tr!("O ajudante de torrents não abriu.").to_string());
+            travar(&ERRO).replace(glove_config::tr!("O ajudante de torrents não abriu.").to_string());
         }
         atualizar_agora();
     });
@@ -153,34 +153,55 @@ static LISTA: Mutex<Vec<Info>> = Mutex::new(Vec::new());
 static ERRO: Mutex<Option<String>> = Mutex::new(None);
 static LENDO: Mutex<bool> = Mutex::new(false);
 
+/// A trava, mesmo se uma linha de execução caiu segurando-a (os dados são uma lista e um
+/// texto, sempre inteiros): sem isso, um pânico numa linha à parte derrubava a janela na
+/// próxima leitura.
+fn travar<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Solta o `LENDO` ao sair da leitura, também num pânico dela (sem isso a lista nunca mais
+/// era relida).
+struct Lendo;
+
+impl Drop for Lendo {
+    fn drop(&mut self) {
+        *travar(&LENDO) = false;
+    }
+}
+
 pub fn lista() -> Vec<Info> {
-    LISTA.lock().unwrap().clone()
+    travar(&LISTA).clone()
 }
 
 pub fn tomar_erro() -> Option<String> {
-    ERRO.lock().unwrap().take()
+    travar(&ERRO).take()
 }
 
 /// Relê a lista do ajudante numa linha à parte (sem ligar o ajudante se ele não está:
 /// sem ele, não há torrents ativos). A janela pede de segundo em segundo.
 pub fn atualizar() {
-    let mut l = LENDO.lock().unwrap();
+    let mut l = travar(&LENDO);
     if *l {
         return;
     }
     *l = true;
-    std::thread::spawn(atualizar_agora);
+    drop(l);
+    std::thread::spawn(|| {
+        let _lendo = Lendo;
+        atualizar_agora();
+    });
 }
 
 fn atualizar_agora() {
     let nova = pedir(&json!({"op": "list"})).map(|r| ler_lista(&r)).unwrap_or_default();
     let mudou = {
-        let mut l = LISTA.lock().unwrap();
+        let mut l = travar(&LISTA);
         let m = *l != nova;
         *l = nova;
         m
     };
-    *LENDO.lock().unwrap() = false;
+    *travar(&LENDO) = false;
     if mudou {
         acordar();
     }
@@ -466,6 +487,20 @@ mod daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Uma linha que cai segurando a trava não derruba a janela na leitura seguinte.
+    #[test]
+    fn a_trava_envenenada_continua_lendo() {
+        let m = std::sync::Arc::new(Mutex::new(vec![1, 2]));
+        let m2 = m.clone();
+        let caiu = std::thread::spawn(move || {
+            let _g = m2.lock().unwrap();
+            panic!("de propósito");
+        })
+        .join();
+        assert!(caiu.is_err() && m.is_poisoned());
+        assert_eq!(*travar(&m), vec![1, 2]);
+    }
 
     #[test]
     fn le_a_lista_do_ajudante() {
