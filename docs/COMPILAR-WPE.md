@@ -107,7 +107,8 @@ cmake -B build -G Ninja \
   -DUSE_GBM=ON -DUSE_LIBDRM=ON \
   -DUSE_LIBBACKTRACE=OFF -DUSE_SYSTEM_SYSPROF_CAPTURE=NO \
   -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF -DENABLE_GAMEPAD=OFF \
-  -DUSE_AVIF=ON -DUSE_JPEGXL=ON -DUSE_GSTREAMER_WEBRTC=ON \
+  -DUSE_AVIF=ON -DUSE_JPEGXL=ON \
+  -DENABLE_WEB_RTC=ON -DUSE_GSTREAMER_WEBRTC=ON -DUSE_LIBRICE=ON \
   -DCMAKE_C_FLAGS="-O2 -g0 -fPIC" -DCMAKE_CXX_FLAGS="-O2 -g0 -fPIC" \
   -DCMAKE_SHARED_LINKER_FLAGS="-fuse-ld=mold" -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=mold"
 ninja -C build -j4          # NUMJOBS, padrão -j4
@@ -121,6 +122,18 @@ ninja -C build -j4          # NUMJOBS, padrão -j4
 - **O ligador é o mold**, e o `-g0` deixa as bibliotecas sem símbolos de depuração. Os
   dois aliviam a memória e o tempo da ligação, a parte mais pesada da compilação. Com o ld
   padrão, use menos tarefas paralelas (a receita do CI usa metade dos núcleos).
+- **O WebRTC está ligado** (pacote `wpewebkit-2.54.3-x86_64-3_SBo`, RELATORIO 7.24). Os
+  cuidados:
+  - o `-DUSE_GSTREAMER_WEBRTC=ON` sozinho não liga nada: sem `-DENABLE_WEB_RTC=ON` o
+    CMake o desliga calado (o pacote `-1` saiu assim, sem `RTCPeerConnection`);
+  - **`-DUSE_LIBRICE=ON` é obrigatório com a caixa de areia**: sem ele, o ICE roda com a
+    libnice dentro do processo da página, que fica num namespace de rede só com o `lo`, e
+    a conexão nunca sai de "new". Com a librice (`rice-proto`/`rice-io` 0.4.3, como o
+    WebKitGTK daqui), o ICE vai para o processo de rede;
+  - ao rodar, o GStreamer precisa dos plugins `webrtc`, `nice`, `dtls`, `sctp` e `srtp`.
+    O `srtp` pede a **libsrtp2** (SlackBuilds) e o `gst-plugins-bad-free` recompilado
+    depois dela, com `-D wpe=disabled` (o plugin `wpe` do GStreamer usa a API antiga,
+    desligada neste WPE, e não compila).
 - Instala os processos em `/usr/libexec/wpe-webkit-2.0/`: `WPEWebProcess`,
   `WPENetworkProcess` e `WPEGPUProcess`.
 
