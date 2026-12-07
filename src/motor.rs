@@ -1580,7 +1580,15 @@ fn novo_download(d: &Download) {
         AVISOS.with(|a| a.borrow_mut().push(glove_config::tr!("Baixando {}…", n)));
         true
     });
+    // Os pedaços chegam aos milhares por segundo num download rápido, e cada aviso redesenhava
+    // a janela: a barra anda no máximo 4 vezes por segundo (o começo, o fim e a falha vão na
+    // hora, pelos outros sinais; o total recebido é sempre o de agora).
+    let avisado: Cell<Option<std::time::Instant>> = Cell::new(None);
     d.connect_received_data(move |d, _| {
+        if avisado.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250)) {
+            return;
+        }
+        avisado.set(Some(std::time::Instant::now()));
         let recebido = d.received_data_length() as i64;
         let total = d.response().map(|r| r.content_length() as i64).unwrap_or(0);
         atualizar(id, |x| {
