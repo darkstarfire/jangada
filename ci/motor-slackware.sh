@@ -57,10 +57,17 @@ baixar() {
     arquivo=$1
     soma=$2
     shift 2
+    # Cada endereço tem três tentativas: um download que chega truncado ou estragado (o curl
+    # não acusa, só a soma) já derrubou a compilação inteira; agora ele é baixado de novo.
     for endereco in "$@"; do
-        if curl -4 -fsSL --retry 3 --retry-all-errors --max-time 900 -o "$arquivo" "$endereco" || wget -4 -q -O "$arquivo" "$endereco"; then
-            echo "$soma  $arquivo" | sha256sum -c - && return 0
-        fi
+        for tentativa in 1 2 3; do
+            rm -f "$arquivo"
+            if curl -4 -fsSL --retry 3 --retry-all-errors --max-time 900 -o "$arquivo" "$endereco" || wget -4 -q -O "$arquivo" "$endereco"; then
+                echo "$soma  $arquivo" | sha256sum -c - && return 0
+                echo "motor-slackware.sh: $arquivo veio com a soma errada (tentativa $tentativa de 3)" >&2
+            fi
+            [ "$tentativa" = 3 ] || sleep 10
+        done
         echo "motor-slackware.sh: não veio de $endereco" >&2
     done
     echo "motor-slackware.sh: não consegui baixar $arquivo" >&2
