@@ -1,4 +1,3 @@
 [submodule "ui"]
 	path = ui
-	url = https://github.com/darkstarfire/glove-ui.git
-	branch = jangada/roda
+	url = https://github.com/fabioaacarneiro/glove-ui.git
