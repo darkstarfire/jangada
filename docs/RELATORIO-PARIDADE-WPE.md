@@ -1765,6 +1765,75 @@ conferida no código do WebKit; parte 1 (fluidez) pela medida acima.
 
 **Verificação:** os quatro builds (WebKitGTK e WPE, depuração e release) sem nenhum aviso; os testes passam (40 no WebKitGTK, 82 no WPE, 20 no glove-ui; um novo: `o_wpe_redesenha_o_buffer_inteiro`); o `clippy` não piorou (51 no WebKitGTK, 44 no WPE, 35 no glove-ui). Os quadros extraídos do vídeo e as capturas foram apagados.
 
+### 7.28 A câmera e os erros de DTLS/SRTP
+
+O pedido: com a câmera virtual DroidCam ligada (`v4l2loopback`, `/dev/video0`, `YU12`
+640×480 a 30 quadros/s, lida sem erro pelo GStreamer do sistema):
+- no WPE, `getUserMedia({video: true})` dava `OverconstrainedError`, e nenhum
+  `videoinput` aparecia (o microfone, sim);
+- no WebKitGTK, a imagem aparecia e congelava, e o processo da página enchia o terminal de
+  erros críticos do `webrtcbin` (`tried to set connection-id after disabling DTLS`,
+  `self->srtp_enc`, `certificate != NULL` e outros).
+
+**A câmera no WPE: o WebKit 2.54 não lista câmera nenhuma.** No 2.54 a lista de câmeras vem
+só do portal de câmera (`org.freedesktop.portal.Camera`) com o PipeWire
+(`PipeWireCaptureDeviceManager`); o motor não procura mais o `/dev/video*` pelo v4l2. E, no
+WPE, esse caminho está desligado no código:
+
+```cpp
+// Source/WebCore/platform/mediastream/gstreamer/PipeWireCaptureDeviceManager.cpp (2.54.3)
+#if PLATFORM(WPE)
+    callback();
+    return;
+#endif
+```
+
+Com zero câmeras, qualquer pedido de vídeo dá `OverconstrainedError`. O microfone segue pelo
+monitor de dispositivos do GStreamer, por isso aparece. Conferido no binário: a
+`libwebkitgtk-6.0.so.4` tem o caminho do PipeWire, a `libWPEWebKit-2.0.so.1` não. Não são
+a causa: a caixa de areia (ela liga `/dev/video*` ao processo da página), o
+`GST_PLUGIN_PATH`, o grupo `video` e os ajustes da Jangada (`enable_media_stream` e
+`enable_webrtc` nos dois motores).
+
+No WebKit atual (o `main`, em dezembro de 2026) o bloqueio já saiu: o mesmo código vale para
+o WPE. A câmera no WPE chega com a próxima versão estável. Um patch no WPE do sistema não
+serve (todas as distros precisariam dele). No motor que a Jangada empacota
+(`ci/motor-slackware.sh`), trazer a correção do WebKit atual é possível, porque só afeta o
+pacote da Jangada; a decisão ficou para depois.
+
+Nos dois motores, a câmera também pede o PipeWire e o portal de câmera rodando na sessão.
+Nesta máquina não roda PipeWire (só `pulseaudio --system`), e o portal responde
+`IsCameraPresent = false`.
+
+**Os erros de DTLS/SRTP no WebKitGTK: o plugin `srtp` tinha sumido do sistema.** Uma
+atualização do sistema (`slackpkg`, 7/12 às 09:14) trocou o `gst-plugins-bad-free-1.28.9-3`,
+compilado aqui com o SRTP (7.24), pelo `-2` oficial, que não o tem. Sem o `srtpenc` e o
+`srtpdec`, o `dtlssrtpenc` não monta a parte de dentro: todos os erros do terminal vêm
+daí. Isso quebra a mídia de qualquer `RTCPeerConnection`, nos dois motores; o vídeo que vem
+pela conexão fica parado no primeiro quadro.
+
+Com o pacote `-3` reinstalado, a página de teste do 7.24 (um canvas animado indo de uma
+`RTCPeerConnection` a outra, com vídeo e canal de dados, em `max-bundle`), no labwc sem tela:
+
+| motor | rodadas | ICE e DTLS | quadros de vídeo recebidos | erros `CRITICAL` |
+|---|---|---|---|---|
+| WebKitGTK | 2 de 2 | conectados | 107 e 122 (VP8, 320×240) | 0 |
+| WPE | 8 de 9 | conectados | 106 a 122 | 0 |
+
+A rodada do WPE que falhou foi a primeira: o ICE ficou em `checking` e a página esgotou o
+prazo, sem nenhum erro no log. As oito seguintes passaram, inclusive com perfis zerados; a
+falha não se repetiu.
+
+A prévia local da câmera (um `getUserMedia` sem conexão) não passa por DTLS nem SRTP. Se
+ela congela, a causa é outra (o PipeWire ou o DroidCam), e fica para medir com o PipeWire
+rodando.
+
+**Para o sistema não trocar o pacote de novo:** pôr `gst-plugins-bad-free` em
+`/etc/slackpkg/blacklist`, e compilar o pacote local com um `BUILD` diferente do oficial (o
+SlackBuild local está com `BUILD=2` por padrão).
+
+Nenhum arquivo do código mudou.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
    - a alça de redimensionar do canto (7.16);
@@ -1801,13 +1870,16 @@ conferida no código do WebKit; parte 1 (fluidez) pela medida acima.
    - o motor junto no `.deb`/`.rpm` para o Debian trixie, o Ubuntu e o Fedora, que não
      têm o WPE 2.54 com a WPE Platform;
    - o WebRTC do motor do pacote (7.25) conferido de verdade: a compilação no CI e uma
-     chamada com a libnice, sem a caixa de areia.
+     chamada com a libnice, sem a caixa de areia;
+   - a câmera no WPE (7.28): o WebKit 2.54 não lista câmera nenhuma no WPE; vem com a
+     próxima versão estável (ou, só no motor do pacote, trazendo a correção do WebKit
+     atual: a decidir). Nos dois motores, ela pede o PipeWire e o portal de câmera.
 
 ## 1. Estado do Git
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 65 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 66 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6` (0.2.104, 7.17); o `main` do Fabio já está à frente |
 | glove-ui `jangada/redimensionar` (no fork) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), mesclada pelo PR #4; não é mais usada (7.20) |
@@ -1877,7 +1949,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `b5b2ba5` | O WebRTC ligado no motor do pacote: a libnice do Slackware, a libsrtp2 e o plugin `srtp` junto no motor (`ci/srtp-motor.sh`), o `GST_PLUGIN_PATH` da Jangada (7.25) |
 | `3c0cc95` | A auditoria de todo o código sob a Regra Manteiga: a página que ficava viva depois de fechar a aba (um DMA-BUF a mais por aba no WPE), as travas envenenadas e o contexto da GLib (7.26) |
 | `5f96835` | O flick nas miniaturas dos relacionados do YouTube: no WPE, cada quadro redesenha o buffer inteiro (`UseDamagingInformationForCompositing` desligado) (7.27) |
-| (o seguinte) | O flick do 7.27 conferido no Glove: 67 s de gravação sem nenhum flick |
+| `72e358e` | O flick do 7.27 conferido no Glove: 67 s de gravação sem nenhum flick |
+| (o seguinte) | A câmera e os erros de DTLS/SRTP: o WebKit 2.54 não lista câmeras no WPE, e o plugin `srtp` que uma atualização do sistema tirou (7.28) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -2026,6 +2099,7 @@ Legenda:
 | Vídeo | **Pronto** | O YouTube toca; em Full HD (1080p) conferido no Glove em 2/12 (7.14). Medido sem tela: 47% de CPU no `WPEWebProcess`. Avançar o vídeo parava por atestado negado (a página não via mouse), corrigido em 7.18 e conferido no Glove em 3/12 |
 | Áudio, MSE, EME | **Em aberto** | GStreamer ligado ao `libWPEWebKit`; não testados |
 | WebRTC (`RTCPeerConnection`) | **Pronto no motor do sistema; ligado no pacote, sem conferir** | No WPE desta máquina (pacote `-3`, com a librice), duas conexões na mesma página trocam vídeo VP8 e o canal de dados, como no WebKitGTK (7.24). O motor do pacote passou a sair com o WebRTC (7.25): o ICE pela libnice do Slackware (sem a caixa de areia), a libsrtp2 e o plugin `srtp` junto no motor (`ci/srtp-motor.sh`); a receita do SRTP e o CMake conferidos aqui, a compilação inteira e uma chamada com ele não. Limite do GStreamer, igual nos dois motores: com a política padrão (`balanced`), vídeo e dados juntos não conectam; com `max-bundle` (a dos sites de chamada), sim. Falta uma chamada real com câmera e microfone no Glove |
+| Câmera (`getUserMedia` com vídeo) | **Bloqueado no WPE 2.54; WebKitGTK depende do PipeWire** | O WebKit 2.54 só lista câmeras pelo portal e o PipeWire, e no WPE esse caminho está desligado no código (`OverconstrainedError`). Já saiu no WebKit atual: vem com a próxima versão estável. Nos dois motores, pede o PipeWire e o portal de câmera (7.28) |
 | Corretor ortográfico (pt_BR, en_US) | **Feito** | O WPE do sistema liga o `enchant-2` |
 
 ### 4.4 Interface e composição com o glove-ui

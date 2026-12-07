@@ -439,3 +439,16 @@ num compositor sem tela sem tomar o `wayland-0`.
   caixa de areia ligada, porque o D-Bus é bloqueado (RELATORIO-PARIDADE-WPE.md, 4.1).
 - **O pacote do Slackware sem o `patchelf`.** Os processos do motor não acham as
   bibliotecas dele (página preta), a não ser pelo ajuste do `LD_LIBRARY_PATH`.
+- **O SRTP some numa atualização do sistema.** O `gst-plugins-bad-free` oficial do Slackware
+  não tem o plugin `srtp`, e um `slackpkg upgrade-all` troca o pacote compilado aqui (com o
+  SRTP) pelo oficial. Sem o `srtpenc`, toda chamada WebRTC com mídia quebra nos dois
+  motores (erros de `dtlssrtpenc` e `certificate != NULL` no processo da página). Confira
+  com `gst-inspect-1.0 srtpenc`; para evitar, ponha `gst-plugins-bad-free` em
+  `/etc/slackpkg/blacklist` e compile com um `BUILD` diferente do oficial
+  (RELATORIO-PARIDADE-WPE.md, 7.28). O motor do pacote leva o SRTP dele
+  (`ci/srtp-motor.sh`) e não depende disso.
+- **A câmera no WPE 2.54.** O WebKit 2.54 só lista câmeras pelo portal de câmera e o
+  PipeWire, e no WPE esse caminho está desligado no código: `getUserMedia({video: true})`
+  dá `OverconstrainedError` mesmo com `/dev/video0` funcionando. Já saiu no WebKit atual.
+  Nos dois motores, a câmera pede o PipeWire e o portal de câmera rodando
+  (`IsCameraPresent` em `org.freedesktop.portal.Camera`) (RELATORIO-PARIDADE-WPE.md, 7.28).
