@@ -348,6 +348,7 @@ num compositor sem tela sem tomar o `wayland-0`.
 | `JANGADA_FEATURES` | `Nome=0,Outro=1` | Liga ou desliga os recursos internos do motor (feature flags do WebKit). O último pedido vale. |
 | `JANGADA_LIST_FEATURES` | qualquer valor | Lista todos os recursos do motor com o estado (`Nome=0/1`). |
 | `JANGADA_SYNC_SCROLL` | qualquer valor | A rolagem junto com o desenho (desliga `AsyncFrameScrolling` e `ThreadedScrolling`). |
+| `JANGADA_FEATURES=UseDamagingInformationForCompositing=1` | — | No WPE, volta o redesenho parcial do motor (a Jangada o desliga: um buffer ficava com uma região antiga e piscava, RELATORIO 7.27). Só para comparar. |
 
 ### 4.3 Do WebKit, do sistema e da sessão
 

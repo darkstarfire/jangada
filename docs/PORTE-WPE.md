@@ -32,7 +32,9 @@ que cumpre as quatro partes.
    buffer em voo é reusado antes de o compositor soltá-lo, e nenhuma cópia pela CPU
    acontece ao mesmo tempo que o motor desenha. Como se garante: o buffer só volta ao
    motor no `wl_buffer.release` (e o `buffer_rendered` no `frame` do compositor); a cerca
-   de render do motor é a sincronização implícita do DMA-BUF (3.4, RELATORIO 7.21).
+   de render do motor é esperada pelo próprio WebKit antes do `render_buffer` (3.4,
+   RELATORIO 7.21 e 7.27); e cada quadro do motor WPE redesenha o buffer inteiro (o
+   redesenho parcial deixava uma região antiga num dos buffers: RELATORIO 7.27).
 3. **Falha determinística (zero laço em falso).** Um caminho de aceleração ou um recurso
    que falha sem volta é encerrado com um diagnóstico claro e a CPU parada, nunca tentado
    de novo a cada quadro. Exemplo: a terceira recusa de DMA-BUF sem mapeamento para a CPU
@@ -545,9 +547,15 @@ janela do glove-ui (wl_surface, barra e moldura)              ▼
   lista e o `wl_buffer` é destruído na próxima vez. Só o último quadro mostrado espera o
   `frame` (como na plataforma Wayland do próprio WPE); o `release` de cada `wl_buffer`
   devolve aquele buffer. As chamadas ao motor saem depois do despacho, com o estado solto.
-- **Sincronização**: implícita (a do DMA-BUF). O Glove não tem
-  `zwp_linux_explicit_synchronization_v1`, a `GloveDisplay` não pede sincronização
-  explícita, e uma cerca que o motor mande é só fechada.
+- **Sincronização**: o Glove não tem `zwp_linux_explicit_synchronization_v1`, e a
+  `GloveDisplay` não pede sincronização explícita. Assim, o processo da interface do
+  WebKit espera a cerca de render do quadro (`m_fenceMonitor`, sem travar o laço) antes do
+  `render_buffer`: o buffer chega à Jangada já desenhado. Uma cerca que ainda venha nele é
+  só fechada (RELATORIO 7.27).
+- **Redesenho**: no motor WPE, `UseDamagingInformationForCompositing` sai (cada quadro
+  redesenha o buffer inteiro, `motor::recursos_padrao`); o dano de cada quadro continua
+  indo ao compositor (`damage_buffer`). Com o redesenho parcial, um buffer ficava com a
+  região antiga e piscava a cada quadro (RELATORIO 7.27).
 - **Escala**: o buffer vem em pixels (escala do `WPEToplevel`) e o `wp_viewport` o mostra
   em pontos, no tamanho em que foi desenhado (`recorte`): cortado no que passa da área,
   nunca esticado. Enquanto a janela é redimensionada, o quadro de antes fica no tamanho
@@ -642,7 +650,7 @@ conferida na auditoria do RELATORIO 7.26):
 
 ### O que compila e roda (conferido nesta máquina, WPE 2.54.3 instalado)
 - Os quatro builds (WebKitGTK e WPE, depuração e release) sem avisos; `cargo test`:
-  39 testes no WebKitGTK, 81 no WPE e 20 no glove-ui, todos passando (RELATORIO 7.26).
+  40 testes no WebKitGTK, 82 no WPE e 20 no glove-ui, todos passando (RELATORIO 7.26 e 7.27).
 - `cargo build --no-default-features --features motor-wpe`: o **navegador inteiro**
   (`jangada`) no WPE.
 - `jangada --private https://example.com` (WPE) abre pelo caminho da GPU: a página na
@@ -721,3 +729,9 @@ sistema foi recompilado assim e instalado, e grava `/usr/bin/bwrap` (o
 ### Próximos passos
 O andamento das fases 0 a 6 e o que falta para o WPE virar o motor padrão estão em
 `docs/RELATORIO-PARIDADE-WPE.md` ("O que falta para trocar o motor padrão").
+
+O último item conferido longe da tela, e que ainda pede a sessão do Glove: o flick nas
+miniaturas dos relacionados do YouTube (RELATORIO 7.27). Num vídeo gravado no Glove, duas
+miniaturas da faixa lateral apareciam e sumiam a cada quadro. A causa provável é o
+redesenho parcial do WebKit 2.54, que deixava a região antiga num dos dois buffers que
+revezavam. No WPE cada quadro agora redesenha o buffer inteiro, sem custo medido.

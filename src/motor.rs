@@ -560,6 +560,27 @@ const MOUSE_PRESO: &str = "\u{1}JANGADA:mouse";
 
 const NAO_RASTREAR: &str = "(function(){try{Object.defineProperty(Navigator.prototype,'globalPrivacyControl',{get:function(){return true},configurable:true});Object.defineProperty(Navigator.prototype,'doNotTrack',{get:function(){return '1'},configurable:true})}catch(e){}})();";
 
+/// Os recursos do motor que a Jangada liga ou desliga antes dos pedidos do usuário
+/// (`JANGADA_FEATURES`, que vêm depois e valem mais). `sync`: `JANGADA_SYNC_SCROLL`. `wpe`:
+/// o motor WPE.
+fn recursos_padrao(sync: bool, wpe: bool) -> Vec<(String, bool)> {
+    let mut v: Vec<(String, bool)> = if sync { vec![("AsyncFrameScrolling".into(), false), ("ThreadedScrolling".into(), false)] } else { Vec::new() };
+    // What was already painted stays (scrolling back up showed only the page color while
+    // the engine painted it all again).
+    v.push(("AggressiveTileRetention".into(), true));
+    if wpe {
+        // Cada quadro redesenha o buffer inteiro, e não só o que mudou desde a última vez
+        // que aquele buffer foi usado. Com o redesenho parcial, uma mudança cujo dano o
+        // motor não coleta (a miniatura que termina de carregar) fica fora dos buffers que
+        // já existiam: com dois buffers revezando, a região aparece e some a cada quadro
+        // (as miniaturas dos vídeos relacionados no YouTube, RELATORIO 7.27). O dano
+        // continua indo ao compositor (`PropagateDamagingInformation`), e o custo medido
+        // foi nenhum: a mesma CPU e os mesmos quadros/s numa rajada de rolagem.
+        v.push(("UseDamagingInformationForCompositing".into(), false));
+    }
+    v
+}
+
 /// Uma aba nova. `relacionada`: a aba que pediu (window.open: a nova fica ligada a ela).
 /// Recursos internos do motor (os "feature flags" do WebKit). `JANGADA_FEATURES` liga ou
 /// desliga para testar ("Nome=0,Outro=1"); `JANGADA_LIST_FEATURES` mostra todos.
@@ -568,10 +589,7 @@ fn recursos_do_motor(ajustes: &Settings) {
     // JANGADA_SYNC_SCROLL=1: the page scrolls together with its drawing (never shows what
     // was not painted yet, but each step waits for the page).
     let sync = std::env::var_os("JANGADA_SYNC_SCROLL").is_some();
-    let mut pedidos: Vec<(String, bool)> = if sync { vec![("AsyncFrameScrolling".into(), false), ("ThreadedScrolling".into(), false)] } else { Vec::new() };
-    // What was already painted stays (scrolling back up showed only the page color while
-    // the engine painted it all again).
-    pedidos.push(("AggressiveTileRetention".into(), true));
+    let mut pedidos = recursos_padrao(sync, cfg!(feature = "motor-wpe"));
     pedidos.extend(
         std::env::var("JANGADA_FEATURES")
             .unwrap_or_default()
@@ -1987,6 +2005,21 @@ mod testes {
 
     /// O canal de mensagens não segura a página: fechada a aba, ela sai da memória (antes,
     /// cada aba fechada deixava a página e o último quadro vivos).
+    /// No WPE, cada quadro redesenha o buffer inteiro (sem o redesenho parcial, que deixava
+    /// uma região antiga num dos buffers e piscava a cada quadro); o dano continua indo ao
+    /// compositor. No WebKitGTK nada muda.
+    #[test]
+    fn o_wpe_redesenha_o_buffer_inteiro() {
+        let parcial = |v: &[(String, bool)]| v.iter().rev().find(|(n, _)| n == "UseDamagingInformationForCompositing").map(|(_, l)| *l);
+        assert_eq!(parcial(&recursos_padrao(false, true)), Some(false));
+        assert_eq!(parcial(&recursos_padrao(true, true)), Some(false));
+        assert_eq!(parcial(&recursos_padrao(false, false)), None);
+        assert!(!recursos_padrao(false, true).iter().any(|(n, _)| n == "PropagateDamagingInformation"));
+        // Os de sempre continuam.
+        assert!(recursos_padrao(false, true).contains(&("AggressiveTileRetention".into(), true)));
+        assert!(recursos_padrao(true, false).contains(&("ThreadedScrolling".into(), false)));
+    }
+
     #[test]
     fn o_canal_de_mensagens_nao_segura_a_pagina() {
         let ucm = UserContentManager::new();
