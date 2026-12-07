@@ -178,6 +178,10 @@ ninja -C build -j4          # NUMJOBS, padrão -j4
 - **Para a caixa de areia** (quando o motor foi compilado com ela): o `bwrap` no caminho
   gravado e o `xdg-dbus-proxy`.
 - **Fontes** pelo fontconfig.
+- **Para a câmera:** o PipeWire e o portal de câmera (`org.freedesktop.portal.Camera`)
+  rodando na sessão, nos dois motores. No WPE 2.54 a câmera ainda não aparece de jeito
+  nenhum (o caminho está desligado no código do WebKit; vem com a próxima versão estável).
+  Ver a seção 6 e RELATORIO-PARIDADE-WPE.md, 7.28.
 - **Uma placa com GBM e um compositor com DMA-BUF**, para o caminho da GPU. Sem eles o
   motor desenha na CPU (SHM).
 - **O motor dentro do pacote** (Slackware): `ci/slackware.sh` grava com o `patchelf` o
