@@ -730,8 +730,8 @@ sistema foi recompilado assim e instalado, e grava `/usr/bin/bwrap` (o
 O andamento das fases 0 a 6 e o que falta para o WPE virar o motor padrão estão em
 `docs/RELATORIO-PARIDADE-WPE.md` ("O que falta para trocar o motor padrão").
 
-O último item conferido longe da tela, e que ainda pede a sessão do Glove: o flick nas
-miniaturas dos relacionados do YouTube (RELATORIO 7.27). Num vídeo gravado no Glove, duas
+O flick nas miniaturas dos relacionados do YouTube (RELATORIO 7.27), conferido no Glove
+em 7/12 (67 s de gravação sem nenhum flick). Num vídeo gravado no Glove, duas
 miniaturas da faixa lateral apareciam e sumiam a cada quadro. A causa provável é o
 redesenho parcial do WebKit 2.54, que deixava a região antiga num dos dois buffers que
 revezavam. No WPE cada quadro agora redesenha o buffer inteiro, sem custo medido.

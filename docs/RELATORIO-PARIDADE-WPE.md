@@ -83,7 +83,8 @@ O resumo:
   três segundos. A causa provável é o redesenho parcial do WebKit 2.54: cada buffer só
   redesenha o que mudou desde a última vez que foi usado, e uma mudança cujo dano escapou
   ficou de fora de um dos dois buffers que revezavam. No WPE, cada quadro agora redesenha
-  o buffer inteiro, sem custo medido. Falta conferir no Glove.
+  o buffer inteiro, sem custo medido. Conferido no Glove em 7/12: nenhum flick em 67 s
+  de gravação.
 - **Falta:**
   - o arrasto ainda não é suave no Glove, e o vídeo do YouTube fica preto depois de muitos
     redimensionamentos (7.16): a placa de 2 GB enche com o cache de GPU do WebKit, e a
@@ -1746,7 +1747,14 @@ em escala 2 com o binário novo (44 comparações).
 **Teste:** `o_wpe_redesenha_o_buffer_inteiro`: no WPE o redesenho parcial sai e o dano para
 o compositor fica; no WebKitGTK nada muda.
 
-**Falta:** conferir no Glove, com o mesmo cenário do vídeo. Para comparar, o redesenho
+**Conferido no Glove** (7/12, o binário novo): uma gravação de tela do próprio Glove, de
+67,7 s (1693 quadros a 25 por segundo), rolando os comentários de dois vídeos do YouTube,
+com a faixa lateral e os vídeos tocando. Cada quadro foi comparado com o anterior e o
+seguinte, atrás do que muda num quadro e volta no outro: **nenhum** na faixa lateral nem nos
+comentários (no vídeo de antes eram 79 seguidos em 2,9 s, só na faixa lateral). O usuário
+achou a fluidez boa.
+
+**Se voltar:** comparar com o mesmo cenário do vídeo. Para comparar, o redesenho
 parcial volta com `JANGADA_FEATURES=UseDamagingInformationForCompositing=1`. Se o flick
 continuar sem ele, a causa está depois da Jangada (no Glove ou na placa), e os próximos
 passos são abrir o Glove com `GLOVE_NO_SCANOUT=1` (tudo composto, nada direto nos planos da
@@ -1769,11 +1777,7 @@ conferida no código do WebKit; parte 1 (fluidez) pela medida acima.
    - soltar e colar arquivos na página;
    - a inércia do touchpad;
    - a roda do mouse em degraus, com a rolagem suave, num feed de verdade (7.21);
-   - uma chamada WebRTC de verdade, com câmera e microfone (7.24);
-   - o flick das miniaturas dos relacionados no YouTube (7.27): um vídeo tocando, a
-     página rolada até os comentários e o mouse passeando sobre eles. Para comparar, o
-     redesenho parcial volta com
-     `JANGADA_FEATURES=UseDamagingInformationForCompositing=1`.
+   - uma chamada WebRTC de verdade, com câmera e microfone (7.24).
 
    Já conferidos (7.3, 7.5 a 7.7, 7.13, 7.14):
    - a janela redimensionada pela faixa das bordas, sem o efeito elástico;
@@ -1803,7 +1807,7 @@ conferida no código do WebKit; parte 1 (fluidez) pela medida acima.
 
 | Repositório / branch | Situação |
 |---|---|
-| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 64 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
+| Jangada `jangada-WPEWebKit` (**ativa**, no GitHub; antes `port/wpe-webkit-glove-ui-fork`) | 65 commits sobre o `master`: os do porte, desde o `d16378f` (Jangada 2.2.1), e o merge `4222154` do `master` até o `2ed8df3` (2.2.2, 2.2.3 e `JANGADA_USER_AGENT`) |
 | Jangada `port/wpe-webkit` (apagada do GitHub) | Parou em `8b0b7f1`: os 6 commits iniciais e o relatório da auditoria, todos já nesta branch (o relatório como `0dc52f1`). O submódulo dela apontava para `fabioaacarneiro/glove-ui`, onde o commit `6608a3a` não existe, e um clone novo com submódulos falhava |
 | glove-ui `main` (no fork) | `ce4a1c6` (0.2.104, 7.17); o `main` do Fabio já está à frente |
 | glove-ui `jangada/redimensionar` (no fork) | `5e0c2b5`: a faixa de redimensionar sobre o `ce4a1c6` (7.14, 7.17), mesclada pelo PR #4; não é mais usada (7.20) |
@@ -1872,7 +1876,8 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `248c98b` | O WebRTC ligado no WPE desta máquina, com a librice, e conferido nos dois motores (7.24) |
 | `b5b2ba5` | O WebRTC ligado no motor do pacote: a libnice do Slackware, a libsrtp2 e o plugin `srtp` junto no motor (`ci/srtp-motor.sh`), o `GST_PLUGIN_PATH` da Jangada (7.25) |
 | `3c0cc95` | A auditoria de todo o código sob a Regra Manteiga: a página que ficava viva depois de fechar a aba (um DMA-BUF a mais por aba no WPE), as travas envenenadas e o contexto da GLib (7.26) |
-| (o seguinte) | O flick nas miniaturas dos relacionados do YouTube: no WPE, cada quadro redesenha o buffer inteiro (`UseDamagingInformationForCompositing` desligado) (7.27) |
+| `5f96835` | O flick nas miniaturas dos relacionados do YouTube: no WPE, cada quadro redesenha o buffer inteiro (`UseDamagingInformationForCompositing` desligado) (7.27) |
+| (o seguinte) | O flick do 7.27 conferido no Glove: 67 s de gravação sem nenhum flick |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -2045,7 +2050,7 @@ Legenda:
 | CPU com a página parada | **Pronto** | 0 tiques em 8 s (a GLib no laço do glove-ui) |
 | CPU em página real | **Parcial** | YouTube sem tela: Jangada 1%. Rolagem rápida nos comentários (7.6): o processo da página com 122–125% de CPU e ~1 GB em release, contra 141–150% e 1,5–1,7 GB no WebKitGTK. 1080p e WebRTC com a tela acesa ainda não medidos |
 | Recursos ao fechar a aba (memória, descritores) | **Pronto** | A página (`WebView`) e a janela do motor (`GloveView`) são finalizadas ao fechar a aba; 40 abas abertas e fechadas não mudam os descritores (74) nem a memória da Jangada, nos dois motores. Antes, cada aba fechada ficava viva (no WPE, com um DMA-BUF) (7.26) |
-| Quadros sem região antiga (o redesenho parcial do motor) | **Pronto; falta conferir no Glove** | No WPE cada quadro redesenha o buffer inteiro: o flick das miniaturas dos relacionados no YouTube (dois buffers revezando, um com a região antiga) não volta. Custo medido: nenhum (7.27) |
+| Quadros sem região antiga (o redesenho parcial do motor) | **Pronto, conferido no Glove** | No WPE cada quadro redesenha o buffer inteiro: o flick das miniaturas dos relacionados no YouTube (dois buffers revezando, um com a região antiga) não volta. Custo medido: nenhum. No Glove, 67 s de gravação sem nenhum flick (7.27) |
 | Build release medido | **Pronto** | 9 min 39 s, 21 MB, sem avisos |
 | `WPEScreen` / `WPEScreenSyncObserver` | **Feito** | `src/wpe/ritmo.rs`: o vblank da placa quando o compositor diz o tamanho físico; senão, o ritmo e a fase do compositor (`Ui::screen()` e a hora do `frame`); `JANGADA_WPE_RITMO=temporizador` volta ao de 60 Hz do WebKit. Sem tela: a 144 Hz, 149 quadros/s contra 60 com o temporizador (7.8). A fase volta à grade depois da volta do relógio do compositor (7.12). Falta conferir no Glove com a tela acesa |
 | Sincronização explícita | **Em aberto** | O Glove não tem `wp_linux_drm_syncobj_v1`; segue a implícita do DMA-BUF |
