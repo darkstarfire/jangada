@@ -1,0 +1,150 @@
+# O porte para o WPE WebKit (docs/PORTE-WPE.md, docs/COMPILAR-WPE.md): o motor padrão
+# continua o WebKitGTK (release.yml e slackware.yml), e este workflow confere o outro motor.
+#
+# - rust: compila, testa e passa o clippy com `--no-default-features --features motor-wpe`
+#   no Arch, cujo `wpewebkit` traz a WPE Platform (`wpe-platform-2.0`).
+# - distros: confere em que distribuição o pacote de desenvolvimento do WPE traz a WPE
+#   Platform (sem ela a Jangada não compila com o motor WPE). Só informa: uma distribuição
+#   sem ela não derruba o workflow.
+# - slackware: o pacote do Slackware com o motor WPE compilado junto (horas na primeira
+#   vez; só à mão). Não vai para a release: o motor dos pacotes publicados é o WebKitGTK.
+name: Motor WPE
+
+on:
+  push:
+    branches: [jangada-WPEWebKit]
+  pull_request:
+    branches: [jangada-WPEWebKit]
+  workflow_dispatch:
+    inputs:
+      slackware:
+        description: "Também o pacote do Slackware com o motor WPE (compila o motor: horas)"
+        type: boolean
+        default: false
+
+jobs:
+  rust:
+    name: compilar e testar (Arch, motor-wpe)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container: archlinux:latest
+    steps:
+      # (O clang: o xkbcommon-sys gera os bindings com o bindgen, que precisa da libclang.)
+      - name: Dependências (o WPE WebKit com a WPE Platform, o Rust com o clippy)
+        run: |
+          pacman -Syu --noconfirm --needed base-devel rust clang pkgconf git fontconfig ttf-dejavu \
+            libxkbcommon systemd-libs wpewebkit libsoup3 glib2 wayland
+          pkg-config --modversion wpe-webkit-2.0 wpe-platform-2.0
+          pkg-config --exists 'wpe-webkit-2.0 >= 2.54' wpe-platform-2.0
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Compilar (sem avisos)
+        run: |
+          git config --global --add safe.directory "*"
+          RUSTFLAGS="-D warnings" cargo build --locked --no-default-features --features motor-wpe
+
+      - name: Testes (a Jangada com o motor WPE e o glove-ui sem GTK)
+        run: |
+          RUSTFLAGS="-D warnings" cargo test --locked --no-default-features --features motor-wpe
+          cd ui && cargo test -p glove-ui
+
+      # O clippy só informa: os avisos de estilo que já existem não derrubam o workflow.
+      - name: Clippy (informativo)
+        run: |
+          n=$(cargo clippy --locked --no-default-features --features motor-wpe 2>&1 | grep -c '^warning: ' || true)
+          echo "avisos do clippy: $n"
+          echo "::notice::clippy (motor-wpe): $n avisos"
+
+  distros:
+    name: WPE Platform em ${{ matrix.imagem }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - imagem: archlinux:latest
+            instalar: pacman -Syu --noconfirm --needed pkgconf wpewebkit
+            procurar: pacman -Ss wpewebkit
+          - imagem: debian:sid
+            instalar: DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libwpewebkit-2.0-dev
+            procurar: apt-cache search wpewebkit
+          - imagem: debian:trixie
+            instalar: DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libwpewebkit-2.0-dev
+            procurar: apt-cache search wpewebkit
+          - imagem: ubuntu:latest
+            instalar: DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libwpewebkit-2.0-dev
+            procurar: apt-cache search wpewebkit
+          - imagem: fedora:44
+            instalar: dnf install -y --setopt=install_weak_deps=False pkgconf-pkg-config wpewebkit-devel
+            procurar: dnf search wpewebkit
+    container: ${{ matrix.imagem }}
+    steps:
+      # Uma distribuição sem o pacote é uma resposta, não um erro: o passo avisa e segue.
+      - name: O pacote de desenvolvimento do WPE
+        run: |
+          if command -v apt-get >/dev/null; then apt-get update >/dev/null; fi
+          if ! ${{ matrix.instalar }}; then
+            echo "::warning::${{ matrix.imagem }}: sem o pacote de desenvolvimento do WPE WebKit (o que ela tem:)"
+            ${{ matrix.procurar }} || true
+          fi
+
+      - name: A WPE Platform (wpe-platform-2.0)
+        run: |
+          command -v pkg-config >/dev/null || { echo "::warning::${{ matrix.imagem }}: sem o pkg-config (o pacote do WPE não instalou)"; exit 0; }
+          echo "wpe-webkit-2.0: $(pkg-config --modversion wpe-webkit-2.0 || echo ausente)"
+          if pkg-config --exists wpe-platform-2.0; then
+            echo "::notice::${{ matrix.imagem }}: wpe-platform-2.0 $(pkg-config --modversion wpe-platform-2.0) (a Jangada compila com o motor WPE)"
+          else
+            echo "::warning::${{ matrix.imagem }}: sem wpe-platform-2.0 (a Jangada não compila com o motor WPE)"
+          fi
+          if pkg-config --exists 'wpe-webkit-2.0 >= 2.54' wpe-platform-2.0; then
+            echo "::notice::${{ matrix.imagem }}: serve para a Jangada (WPE 2.54+ com a WPE Platform)"
+          fi
+
+  slackware:
+    name: slackware (-current, motor WPE)
+    if: github.event_name == 'workflow_dispatch' && inputs.slackware
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      # Outro cache que o do motor WebKitGTK (slackware.yml): os dois têm a mesma receita,
+      # mas não o mesmo motor.
+      - name: Cache do motor WPE
+        id: motor
+        uses: actions/cache/restore@v4
+        with:
+          path: motor-slackware
+          key: motor-slackware-wpe-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
+
+      - name: Liberar espaço (o motor ocupa uns 20 GB compilando)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Compilar, empacotar e conferir (Slackware -current, motor WPE)
+        # Com o WebRTC (ci/motor-slackware.sh, ENABLE_WEB_RTC; o SRTP em ci/srtp-motor.sh).
+        run: docker run --rm -e JANGADA_MOTOR_TIPO=wpe -e ENABLE_WEB_RTC=ON -v "$PWD:/src" -w /src aclemons/slackware:current sh ci/slackware.sh
+
+      - name: Guardar o motor no cache
+        if: always() && steps.motor.outputs.cache-hit != 'true' && hashFiles('motor-slackware/usr/lib/jangada/motor/VERSAO') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: motor-slackware
+          key: motor-slackware-wpe-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pacote-slackware-wpe
+          path: pacotes/*.tgz
+          if-no-files-found: error
+          retention-days: 7

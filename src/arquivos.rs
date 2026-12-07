@@ -8,14 +8,16 @@
 
 use std::path::{Path, PathBuf};
 
-use glove_ui::gtk::{self, gdk, gio, glib, prelude::*};
-use webkit6::WebView;
-use webkit6::prelude::*;
+#[cfg(feature = "motor-gtk")]
+use glove_ui::gtk::{self, gdk, prelude::*};
+use crate::motor::prelude::*;
+use crate::motor::{gio, glib, WebView};
 
 /// Acima disso (somando tudo) não vai: os bytes atravessam como texto até a página.
 const LIMITE: u64 = 512 * 1024 * 1024;
 
 /// Os tipos de imagem que a área de transferência pode trazer, na ordem de preferência.
+#[cfg(feature = "motor-gtk")]
 const IMAGENS: [&str; 5] = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"];
 
 /// Um arquivo pronto para a página: nome, tipo e conteúdo.
@@ -81,6 +83,7 @@ fn ler(caminhos: &[PathBuf]) -> Vec<Arquivo> {
     v
 }
 
+#[cfg(feature = "motor-gtk")]
 /// Os arquivos do próprio computador numa lista de arquivos do GTK (os de outros lugares
 /// ficam de fora, e com eles os endereços: soltar um link não é soltar um arquivo).
 fn locais(l: &gdk::FileList) -> (Vec<PathBuf>, Vec<String>) {
@@ -158,6 +161,7 @@ fn entregar(view: &WebView, js: &str, depois: impl FnOnce(bool) + 'static) {
     });
 }
 
+#[cfg(feature = "motor-gtk")]
 /// Colar na página. Se a área de transferência tem uma imagem ou arquivos, a página os
 /// recebe como arquivos (como nos outros navegadores); se ela não quiser (um campo de
 /// texto comum), o motor cola do jeito dele. Devolve `false` (sem fazer nada) quando só
@@ -217,6 +221,7 @@ pub fn colar(view: &WebView) -> bool {
 
 /// Colar pelo menu (Editar ▸ Colar, o menu de contexto): com arquivos, como acima; só
 /// com texto, o motor.
+#[cfg(feature = "motor-gtk")]
 pub fn colar_pelo_menu(view: &WebView) {
     if !colar(view) {
         view.execute_editing_command("Paste");
@@ -225,6 +230,7 @@ pub fn colar_pelo_menu(view: &WebView) {
 
 /// Soltar arquivos de fora na página (da mesa, do Arquivos, de outro app). Arrastar dentro
 /// da própria Jangada (um link, um texto, uma imagem da página) continua com o motor.
+#[cfg(feature = "motor-gtk")]
 pub fn ligar_soltar(view: &WebView) {
     let alvo = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
     // Antes do motor: ele recebe o arrastar, mas não passa os arquivos para a página.
@@ -242,33 +248,38 @@ pub fn ligar_soltar(view: &WebView) {
         // saber que vêm arquivos (o Telegram mostra a área de soltar no dragenter).
         if v.is_empty() { vec![(String::new(), "application/octet-stream".into())] } else { v }
     };
+    // A página vem do próprio alvo (o widget dele), não de uma cópia guardada no sinal: a
+    // página segurava o alvo, que segurava a página, e ela nunca saía da memória depois de
+    // a aba fechar.
+    let pagina = |t: &gtk::DropTarget| t.widget().and_then(|w| w.downcast::<WebView>().ok());
     let escala = |v: &WebView| {
         let z = v.zoom_level();
         if z > 0.0 { z } else { 1.0 }
     };
     {
-        let v = view.clone();
         alvo.connect_enter(move |t, x, y| {
+            let Some(v) = pagina(t) else { return gdk::DragAction::empty() };
             let z = escala(&v);
             entregar(&v, &script("dragenter", &[], &nomes(t), x / z, y / z), |_| {});
             gdk::DragAction::COPY
         });
     }
     {
-        let v = view.clone();
         alvo.connect_motion(move |t, x, y| {
+            let Some(v) = pagina(t) else { return gdk::DragAction::empty() };
             let z = escala(&v);
             entregar(&v, &script("dragover", &[], &nomes(t), x / z, y / z), |_| {});
             gdk::DragAction::COPY
         });
     }
+    alvo.connect_leave(move |t| {
+        if let Some(v) = pagina(t) {
+            entregar(&v, &script("dragleave", &[], &[], -1.0, -1.0), |_| {});
+        }
+    });
     {
-        let v = view.clone();
-        alvo.connect_leave(move |_| entregar(&v, &script("dragleave", &[], &[], -1.0, -1.0), |_| {}));
-    }
-    {
-        let v = view.clone();
-        alvo.connect_drop(move |_, valor, x, y| {
+        alvo.connect_drop(move |t, valor, x, y| {
+            let Some(v) = pagina(t) else { return false };
             let Ok(l) = valor.get::<gdk::FileList>() else { return false };
             let (caminhos, enderecos) = locais(&l);
             if caminhos.is_empty() {
@@ -280,7 +291,6 @@ pub fn ligar_soltar(view: &WebView) {
                 return false;
             }
             let z = escala(&v);
-            let v = v.clone();
             glib::MainContext::default().spawn_local(async move {
                 let arquivos = gio::spawn_blocking(move || ler(&caminhos)).await.unwrap_or_default();
                 if !arquivos.is_empty() {
@@ -327,4 +337,83 @@ mod testes {
         assert!(s.contains(r#""d":"AQID""#));
         assert!(s.ends_with(r#"0, 0)"#));
     }
+}
+
+// ---------------------------------------------------------------------------
+// WPE: a área de transferência e o arrastar são os do glove-ui (`wl_data_device`): a
+// janela pede e entrega aqui o que chegou (`motor_wpe::quadro`).
+// ---------------------------------------------------------------------------
+
+/// O texto colado entra na página como no navegador: o evento `paste` com o texto (o site
+/// pode tratar) e, se ele não tratar, o texto no campo com o foco.
+#[cfg(feature = "motor-wpe")]
+pub fn colar_texto(view: &WebView, texto: &str) {
+    let t = serde_json::to_string(texto).unwrap_or_default();
+    let js = format!(
+        r#"(function(t) {{
+  const dt = new DataTransfer();
+  dt.setData("text/plain", t);
+  let e = document.activeElement;
+  while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
+  e = e || document.body;
+  let ev;
+  try {{ ev = new ClipboardEvent("paste", {{ clipboardData: dt, bubbles: true, cancelable: true, composed: true }}); }} catch (_) {{}}
+  if (!ev) ev = new Event("paste", {{ bubbles: true, cancelable: true, composed: true }});
+  if (ev.clipboardData !== dt) Object.defineProperty(ev, "clipboardData", {{ value: dt }});
+  e.dispatchEvent(ev);
+  if (!ev.defaultPrevented) document.execCommand("insertText", false, t);
+}})({t})"#
+    );
+    entregar(view, &js, |_| {});
+}
+
+/// Arquivos colados (copiados no Arquivos, na mesa): a página os recebe como arquivos;
+/// se ela não quiser, os nomes entram como texto.
+#[cfg(feature = "motor-wpe")]
+pub fn colar_arquivos(view: &WebView, caminhos: Vec<PathBuf>) {
+    let view = view.clone();
+    glib::MainContext::default().spawn_local(async move {
+        let nomes: Vec<String> = caminhos.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let arquivos = gio::spawn_blocking(move || ler(&caminhos)).await.unwrap_or_default();
+        if arquivos.is_empty() {
+            colar_texto(&view, &nomes.join("\n"));
+            return;
+        }
+        let v = view.clone();
+        entregar(&view, &script("paste", &arquivos, &[], 0.0, 0.0), move |tratou| {
+            if !tratou {
+                colar_texto(&v, &nomes.join("\n"));
+            }
+        });
+    });
+}
+
+/// Arquivos soltos na página no ponto (`x`, `y`) dela: `dragenter`, `dragover` e `drop`,
+/// como nos outros navegadores.
+#[cfg(feature = "motor-wpe")]
+pub fn soltar(view: &WebView, caminhos: Vec<PathBuf>, x: f64, y: f64) {
+    let nomes: Vec<(String, String)> = caminhos.iter().map(|p| (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), tipo_de(p).to_string())).collect();
+    entregar(view, &script("dragenter", &[], &nomes, x, y), |_| {});
+    entregar(view, &script("dragover", &[], &nomes, x, y), |_| {});
+    let view = view.clone();
+    glib::MainContext::default().spawn_local(async move {
+        let arquivos = gio::spawn_blocking(move || ler(&caminhos)).await.unwrap_or_default();
+        if !arquivos.is_empty() {
+            entregar(&view, &script("drop", &arquivos, &[], x, y), |_| {});
+        }
+    });
+}
+
+/// Colar pelo menu (Editar ▸ Colar, o menu de contexto): pela área de transferência do
+/// glove-ui, como o Ctrl+V.
+#[cfg(feature = "motor-wpe")]
+pub fn colar_pelo_menu(view: &WebView) {
+    crate::motor::editar(view, "Paste");
+}
+
+/// Os caminhos de uma lista `file://` (uma por linha), como a área de transferência e o
+/// arrastar entregam.
+#[cfg(feature = "motor-wpe")]
+pub fn caminhos_da_lista(texto: &str) -> Vec<PathBuf> {
+    texto.lines().filter_map(|l| glib::filename_from_uri(l.trim()).ok().map(|(p, _)| p)).collect()
 }

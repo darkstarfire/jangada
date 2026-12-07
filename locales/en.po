@@ -72,8 +72,8 @@ msgstr "Could not download {}"
 msgid "Não foi possível abrir a página"
 msgstr "The page could not be opened"
 
-msgid "O navegador do Glove OS. Motor: WebKitGTK {}, o do sistema (as correções de segurança chegam pelas atualizações da distribuição). Leve: a placa de vídeo desenha as páginas e nada fica rodando de fundo."
-msgstr "The Glove OS browser. Engine: WebKitGTK {}, the system one (security fixes arrive with your distribution's updates). Light: the GPU draws the pages and nothing runs in the background."
+msgid "O navegador do Glove OS. Motor: {}, o do sistema (as correções de segurança chegam pelas atualizações da distribuição). Leve: a placa de vídeo desenha as páginas e nada fica rodando de fundo."
+msgstr "The Glove OS browser. Engine: {}, the system one (security fixes arrive with your distribution's updates). Light: the GPU draws the pages and nothing runs in the background."
 
 msgid "Recarregar"
 msgstr "Reload"
@@ -619,6 +619,12 @@ msgstr "Default"
 msgid "A página parou de responder."
 msgstr "The page stopped responding."
 
+msgid "A página não pode aparecer"
+msgstr "The page cannot be shown"
+
+msgid "O compositor recusou os buffers da placa de vídeo, e eles não podem ser lidos pela CPU (o driver não os mapeia). Abra a Jangada com JANGADA_WPE_SHM=1 (a página desenhada na memória comum) ou com JANGADA_NO_GPU=1 (sem a placa de vídeo)."
+msgstr "The compositor refused the buffers of the graphics card, and the CPU cannot read them (the driver does not map them). Open Jangada with JANGADA_WPE_SHM=1 (the page drawn in common memory) or with JANGADA_NO_GPU=1 (without the graphics card)."
+
 msgid "Código-fonte de {}"
 msgstr "Source of {}"
 
@@ -852,6 +858,9 @@ msgstr "The torrent helper did not start."
 
 msgid "Limpar Buscas Recentes"
 msgstr "Clear Recent Searches"
+
+msgid "Ligue as Ferramentas do Desenvolvedor nas Preferências e reabra a Jangada."
+msgstr "Turn on the Developer Tools in Preferences and reopen Jangada."
 
 msgid "Pesquisas recentes"
 msgstr "Recent searches"

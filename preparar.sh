@@ -9,19 +9,42 @@
 # webkitgtk-6.0). Onde a distribuição não tem o WebKitGTK (o Slackware), JANGADA_MOTOR
 # aponta a pasta do motor compilado à parte, que vai junto em /usr/lib/jangada/motor.
 # A Jangada fica em /usr/lib/jangada; /usr/bin/jangada aponta para lá.
-# Quem chama lê a versão em `versao` (uma linha) dentro da pasta, para o nome do pacote.
+# Quem chama lê a versão em `versao` (uma linha) dentro da pasta, para o nome do pacote,
+# e o motor em `motor` (gtk ou wpe), para as dependências.
+#
+# JANGADA_MOTOR_TIPO=wpe: o motor WPE WebKit 2.54+ com a WPE Platform API
+# (docs/PORTE-WPE.md, docs/COMPILAR-WPE.md), em vez do WebKitGTK. A compilação precisa do
+# wpe-webkit-2.0 e do wpe-platform-2.0 para desenvolvimento, e vai para target/wpe (o
+# release do WebKitGTK em target/release fica como estava), a não ser com CARGO_TARGET_DIR.
 set -e
 cd "$(dirname "$0")"
 die() { echo "preparar.sh: $*" >&2; exit 1; }
 dest=${1:?uso: ./preparar.sh PASTA}
 command -v pkg-config >/dev/null || die "falta o pkg-config"
-pkg-config --exists webkitgtk-6.0 || die "falta o WebKitGTK 6.0 para desenvolvimento (libwebkitgtk-6.0-dev, webkitgtk6.0-devel ou webkitgtk-6.0)"
+tipo=${JANGADA_MOTOR_TIPO:-gtk}
+case $tipo in
+    gtk)
+        pkg-config --exists webkitgtk-6.0 || die "falta o WebKitGTK 6.0 para desenvolvimento (libwebkitgtk-6.0-dev, webkitgtk6.0-devel ou webkitgtk-6.0)"
+        motor_nome="WebKitGTK $(pkg-config --modversion webkitgtk-6.0)"
+        recursos=""
+        ;;
+    wpe)
+        pkg-config --exists 'wpe-webkit-2.0 >= 2.54' wpe-platform-2.0 || die "falta o WPE WebKit 2.54+ com a WPE Platform para desenvolvimento (wpe-webkit-2.0 e wpe-platform-2.0)"
+        motor_nome="WPE WebKit $(pkg-config --modversion wpe-webkit-2.0)"
+        recursos="--no-default-features --features motor-wpe"
+        ;;
+    *) die "JANGADA_MOTOR_TIPO deve ser gtk ou wpe (veio: $tipo)" ;;
+esac
 [ -f ui/Cargo.toml ] || git submodule update --init --recursive
 v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-echo "==> Compilando a Jangada $v (WebKitGTK $(pkg-config --modversion webkitgtk-6.0))"
-cargo build --release
-# A pasta dos artefatos (CARGO_TARGET_DIR, se o build usar outra).
-alvo=${CARGO_TARGET_DIR:-target}
+echo "==> Compilando a Jangada $v ($motor_nome)"
+# A pasta dos artefatos: CARGO_TARGET_DIR, se o build usar outra; senão target (WebKitGTK)
+# ou target/wpe (WPE).
+padrao=target
+[ "$tipo" = wpe ] && padrao=target/wpe
+alvo=${CARGO_TARGET_DIR:-$padrao}
+# shellcheck disable=SC2086
+cargo build --release $recursos --target-dir "$alvo"
 d=$alvo/release
 [ -x "$d/jangada" ] || die "a compilação não deixou o programa"
 mkdir -p "$dest"
@@ -56,13 +79,16 @@ StartupWMClass=glove.Browser
 Keywords=web;internet;navegador;browser;
 DESK
 cp README.md "$tmp/usr/share/doc/jangada/"
+site=https://webkitgtk.org/
+[ "$tipo" = wpe ] && site=https://wpewebkit.org/
 if [ -n "$JANGADA_MOTOR" ]; then
-    printf 'Jangada %s: motor WebKitGTK (LGPL-2.1, compilado do código de https://webkitgtk.org/, em /usr/lib/jangada/motor).\n' "$v" > "$tmp/usr/share/doc/jangada/SOURCE"
+    printf 'Jangada %s: motor %s (LGPL-2.1, compilado do código de %s, em /usr/lib/jangada/motor).\n' "$v" "${motor_nome% *}" "$site" > "$tmp/usr/share/doc/jangada/SOURCE"
 else
-    printf 'Jangada %s: motor WebKitGTK do sistema (LGPL-2.1, https://webkitgtk.org/).\n' "$v" > "$tmp/usr/share/doc/jangada/SOURCE"
+    printf 'Jangada %s: motor %s do sistema (LGPL-2.1, %s).\n' "$v" "${motor_nome% *}" "$site" > "$tmp/usr/share/doc/jangada/SOURCE"
 fi
 find "$tmp/usr" -type d -exec chmod 755 {} +
 find "$tmp/usr/share" -type f -exec chmod 644 {} +
 chmod 755 "$lib/jangada"
 printf '%s\n' "$v" > "$tmp/versao"
+printf '%s\n' "$tipo" > "$tmp/motor"
 echo "==> Árvore pronta em $dest"

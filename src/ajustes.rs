@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use glove_ui::gtk::glib;
+use crate::motor::glib;
 
 /// Buscadores: (nome, endereço da busca, começo da página).
 pub const BUSCADORES: [(&str, &str); 6] = [

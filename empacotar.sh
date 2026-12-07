@@ -15,11 +15,18 @@ trap 'rm -rf "$tmp"' EXIT
 ./preparar.sh "$tmp/raiz"
 raiz="$tmp/raiz"
 v=$(cat "$raiz/versao"); rm -f "$raiz/versao"
+motor=$(cat "$raiz/motor"); rm -f "$raiz/motor"
+# As dependências do motor (JANGADA_MOTOR_TIPO no preparar.sh).
+if [ "$motor" = wpe ]; then
+    motor_deps="libwpewebkit-2.0-1 (>= 2.54)"
+else
+    motor_deps="libwebkitgtk-6.0-4 (>= 2.42), libjavascriptcoregtk-6.0-1, libgtk-4-1 (>= 4.14)"
+fi
 mkdir -p "$raiz/DEBIAN"
 cp debian/postinst debian/prerm "$raiz/DEBIAN/"
 chmod 755 "$raiz/DEBIAN/postinst" "$raiz/DEBIAN/prerm"
 size=$(du -sk "$raiz" | cut -f1)
-sed -e "s/@VERSAO@/$v/" -e "s/@TAMANHO@/$size/" debian/control > "$raiz/DEBIAN/control"
+sed -e "s/@VERSAO@/$v/" -e "s/@TAMANHO@/$size/" -e "s/@MOTOR@/$motor_deps/" debian/control > "$raiz/DEBIAN/control"
 mkdir -p pacotes
 f="pacotes/jangada_${v}_amd64.deb"
 dpkg-deb --root-owner-group -Zxz --build "$raiz" "$f" >/dev/null

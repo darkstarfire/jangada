@@ -13,10 +13,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::Instant;
 
-use glove_ui::gtk::{gio, glib, prelude::*};
+use crate::motor::{gio, glib};
 use serde_json::{json, Value};
-use webkit6::prelude::*;
-use webkit6::WebView;
+use crate::motor::prelude::*;
+use crate::motor::WebView;
 
 use crate::extensoes::{self, Extensao};
 use crate::motor;
@@ -134,7 +134,7 @@ thread_local! {
 
 fn pedir_a_janela(p: Pedido) {
     PEDIDOS.with(|v| v.borrow_mut().push(p));
-    glove_ui::redraw_soon();
+    crate::motor::redesenhar();
 }
 
 /// O estado do botão de uma extensão.
@@ -401,7 +401,7 @@ pub fn pedido(origem: Origem, texto: &str) {
                     s.desligado = !l;
                 }
             });
-            glove_ui::redraw_soon();
+            crate::motor::redesenhar();
             volta.responder(Ok(Value::Null));
         }
         "action.get" => {
@@ -430,7 +430,7 @@ pub fn pedido(origem: Origem, texto: &str) {
                     p.tamanho = Some((w.clamp(25.0, 800.0), h.clamp(25.0, 600.0)));
                 }
             });
-            glove_ui::redraw_soon();
+            crate::motor::redesenhar();
         }
         "janela.fechar" => {
             if eh_popup(origem.view()) {
@@ -464,7 +464,7 @@ pub fn fechar_popup_pedido() {
             p.fechar = true;
         }
     });
-    glove_ui::redraw_soon();
+    crate::motor::redesenhar();
 }
 
 // ---------------------------------------------------------------------------

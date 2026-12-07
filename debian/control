@@ -3,7 +3,7 @@ Version: @VERSAO@
 Architecture: amd64
 Maintainer: Fabio Carneiro <fabioaacarneiro@gmail.com>
 Installed-Size: @TAMANHO@
-Depends: libwebkitgtk-6.0-4 (>= 2.42), libjavascriptcoregtk-6.0-1, libgtk-4-1 (>= 4.14), libglib2.0-0t64 | libglib2.0-0, libxkbcommon0, libudev1, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
+Depends: @MOTOR@, libglib2.0-0t64 | libglib2.0-0, libxkbcommon0, libudev1, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
 Recommends: wl-clipboard, curl, gnome-keyring | kwalletmanager | keepassxc, gstreamer1.0-pipewire, hunspell-pt-br | hunspell-en-us
 Provides: glove-web, www-browser
 Conflicts: glove-web

@@ -8,12 +8,45 @@
 #
 # Deixa a árvore em PASTA/usr/lib/jangada/motor. Se ela já existe com a mesma versão (o
 # cache do CI), não compila de novo. Leva umas duas horas na primeira vez.
+#
+# JANGADA_MOTOR_TIPO=wpe: o WPE WebKit (wpewebkit.org) com a WPE Platform API e sem as
+# plataformas prontas dele (a plataforma é a da Jangada) nem a API antiga (libwpe), em vez
+# do WebKitGTK (docs/PORTE-WPE.md, docs/COMPILAR-WPE.md).
+#
+# MOTOR_SO_CONFIGURAR=1: para depois do CMake (confere as opções e as dependências em
+# minutos, sem as horas da compilação) e deixa o log dele em PASTA/cmake.log.
+# MOTOR_CODIGO=ARQUIVO: o código do motor já baixado (conferido pela mesma soma).
+#
+# O WebRTC (RTCPeerConnection, chamadas de vídeo pelo navegador) vem ligado
+# (RELATORIO-PARIDADE-WPE.md, 7.25). A compilação pede o gstreamer-webrtc-1.0
+# (gst-plugins-bad) e o OpenSSL 3; ao rodar, o motor usa a pilha do WebRTC do GStreamer:
+# - o webrtcbin, o dtls e o sctp do gst-plugins-bad do Slackware;
+# - o ICE pela libnice do Slackware (o plugin nice vem com ela), no processo da página: sem
+#   a caixa de areia, ele vê a rede de verdade. Sem a librice (USE_LIBRICE=OFF), que o
+#   Slackware não tem; ela só é obrigatória com a caixa de areia;
+# - o SRTP: a libsrtp2 e o plugin srtp, que o Slackware não tem, vão junto no motor
+#   (ci/srtp-motor.sh, que também confere o resto antes da compilação).
+# ENABLE_WEB_RTC=OFF: o motor sem o WebRTC (menor, sem essas dependências; só o
+# RTCPeerConnection falta).
 set -e
 cd "$(dirname "$0")/.."
 destino=${1:?uso: sh ci/motor-slackware.sh PASTA}
 # A versão do motor (a mesma linha das distribuições; subir aqui a cada correção).
 WEBKIT=2.54.3
 WEBKIT_SHA256=2779c1b46f88762e8400650271ba14452dc4e30b37059981552d8b562b7d0862
+# O WPE WebKit da mesma versão (a soma é a publicada em wpewebkit.org, no .sums).
+WPE_SHA256=787afd32ae23eac061621465390f44a462e874a9ebaba0b65521d7237fa8a5e4
+tipo=${JANGADA_MOTOR_TIPO:-gtk}
+webrtc=${ENABLE_WEB_RTC:-ON}
+case $webrtc in
+    ON | OFF) ;;
+    *) echo "motor-slackware.sh: ENABLE_WEB_RTC deve ser ON ou OFF" >&2; exit 1 ;;
+esac
+case $tipo in
+    gtk) nome=WebKitGTK; pacote=webkitgtk; soma=$WEBKIT_SHA256; site=https://webkitgtk.org/releases ;;
+    wpe) nome="WPE WebKit"; pacote=wpewebkit; soma=$WPE_SHA256; site=https://wpewebkit.org/releases ;;
+    *) echo "motor-slackware.sh: JANGADA_MOTOR_TIPO deve ser gtk ou wpe" >&2; exit 1 ;;
+esac
 UNIFDEF=2.12
 UNIFDEF_SHA256=43ce0f02ecdcdc723b2475575563ddb192e988c886d368260bc0a63aee3ac400
 # Baixa do primeiro endereço que responder e confere pela soma fixada aqui (IPv4: no
@@ -34,39 +67,76 @@ baixar() {
     return 1
 }
 motor="$destino/usr/lib/jangada/motor"
-if [ -f "$motor/VERSAO" ] && [ "$(cat "$motor/VERSAO")" = "$WEBKIT" ]; then
-    echo "==> Motor WebKitGTK $WEBKIT já compilado (cache)"
+# A marca da árvore: o motor e a versão (o cache do CI de um não serve para o outro).
+marca=$WEBKIT
+[ "$tipo" = wpe ] && marca="wpe-$WEBKIT"
+# Sem o WebRTC, outra marca: um motor não serve no lugar do outro.
+[ "$webrtc" = OFF ] && marca="$marca-sem-webrtc"
+if [ -f "$motor/VERSAO" ] && [ "$(cat "$motor/VERSAO")" = "$marca" ]; then
+    echo "==> Motor $nome $WEBKIT já compilado (cache)"
     exit 0
 fi
 rm -rf "$destino"
 mkdir -p "$destino"
+# O SRTP do WebRTC antes do motor: confere as dependências do WebRTC em segundos, e não
+# depois das horas da compilação.
+[ "$webrtc" = ON ] && sh ci/srtp-motor.sh "$destino"
 trab=$(mktemp -d)
 trap 'rm -rf "$trab"' EXIT
 cd "$trab"
-# O unifdef (a compilação do WebKit precisa; o Slackware não tem).
+# O unifdef (a compilação do WebKit precisa; o Slackware não tem). Já instalado, fica o
+# que há (instalar em /usr/local pede root fora do contêiner).
+if ! command -v unifdef >/dev/null 2>&1; then
 baixar "unifdef-$UNIFDEF.tar.xz" "$UNIFDEF_SHA256" \
     "https://dotat.at/prog/unifdef/unifdef-$UNIFDEF.tar.xz" \
     "https://sources.voidlinux.org/unifdef-$UNIFDEF/unifdef-$UNIFDEF.tar.xz"
 tar xf "unifdef-$UNIFDEF.tar.xz"
 # C17: no C23 (o GCC do -current), `constexpr` virou palavra reservada e o unifdef a usa como nome.
 make -s -C "unifdef-$UNIFDEF" CFLAGS="-O2 -std=gnu17" prefix=/usr/local install >/dev/null
-# O código do WebKitGTK (a soma é a publicada em webkitgtk.org, no .sums da versão).
-baixar "webkitgtk-$WEBKIT.tar.xz" "$WEBKIT_SHA256" "https://webkitgtk.org/releases/webkitgtk-$WEBKIT.tar.xz"
-tar xf "webkitgtk-$WEBKIT.tar.xz"
-cd "webkitgtk-$WEBKIT"
+fi
+# O código do motor (a soma é a publicada no site dele, no .sums da versão).
+if [ -n "$MOTOR_CODIGO" ]; then
+    cp "$MOTOR_CODIGO" "$pacote-$WEBKIT.tar.xz"
+    echo "$soma  $pacote-$WEBKIT.tar.xz" | sha256sum -c -
+else
+    baixar "$pacote-$WEBKIT.tar.xz" "$soma" "$site/$pacote-$WEBKIT.tar.xz"
+fi
+tar xf "$pacote-$WEBKIT.tar.xz"
+cd "$pacote-$WEBKIT"
+# A parte do porte: o GTK 4 ou a WPE Platform (sem as plataformas prontas do WPE nem a API
+# antiga, a libwpe: a Jangada traz a plataforma dela, docs/PORTE-WPE.md).
+if [ "$tipo" = wpe ]; then
+    porte="-DPORT=WPE -DENABLE_WPE_PLATFORM=ON -DENABLE_WPE_PLATFORM_WAYLAND=OFF -DENABLE_WPE_PLATFORM_DRM=OFF -DENABLE_WPE_PLATFORM_HEADLESS=OFF -DENABLE_WPE_LEGACY_API=OFF"
+else
+    porte="-DPORT=GTK -DUSE_GTK4=ON"
+fi
 # Só o que a Jangada usa (sem documentação, MiniBrowser, WebDriver, gamepad, voz). A
-# caixa de areia do motor (bubblewrap) fica de fora: o Slackware não a tem.
+# caixa de areia do motor (bubblewrap) fica de fora: o Slackware não a tem. (Onde ela
+# existir, o motor precisa do caminho certo dela: -DBWRAP_EXECUTABLE=/usr/bin/bwrap.)
+# shellcheck disable=SC2086
 cmake -S . -B build -GNinja \
-    -DPORT=GTK -DCMAKE_BUILD_TYPE=Release -DUSE_GTK4=ON \
+    $porte -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr/lib/jangada/motor -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_LIBEXECDIR=libexec \
     -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF -DENABLE_MINIBROWSER=OFF -DENABLE_WEBDRIVER=OFF \
     -DENABLE_BUBBLEWRAP_SANDBOX=OFF -DENABLE_GAMEPAD=OFF -DENABLE_SPEECH_SYNTHESIS=OFF -DENABLE_JOURNALD_LOG=OFF \
-    -DUSE_LIBBACKTRACE=OFF -DUSE_SYSPROF_CAPTURE=OFF -DUSE_AVIF=OFF
+    -DUSE_LIBBACKTRACE=OFF -DUSE_SYSPROF_CAPTURE=OFF -DUSE_AVIF=OFF \
+    -DENABLE_WEB_RTC="$webrtc" -DUSE_LIBRICE=OFF \
+    >"$destino/cmake.log" 2>&1 || { tail -60 "$destino/cmake.log"; echo "motor-slackware.sh: o CMake do motor falhou (log em $destino/cmake.log)" >&2; exit 1; }
+# Uma opção que o CMake não conhece (escrita errada, ou que não existe neste porte) passa
+# calada: o aviso dele vai para a saída.
+if grep -q "Manually-specified variables were not used" "$destino/cmake.log"; then
+    echo "AVISO: opções que o CMake do motor não usou:"
+    sed -n '/Manually-specified variables were not used/,/^$/p' "$destino/cmake.log" | sed -n '2,$p' | grep -v '^$'
+fi
+if [ -n "$MOTOR_SO_CONFIGURAR" ]; then
+    echo "==> CMake do $nome $WEBKIT pronto (MOTOR_SO_CONFIGURAR; log em $destino/cmake.log)"
+    exit 0
+fi
 # Metade dos núcleos (a ligação das bibliotecas grandes pede muita memória).
 n=$(( $(nproc) / 2 ))
 [ "$n" -ge 2 ] || n=2
 ninja -C build -j "$n"
 DESTDIR="$destino" ninja -C build install >/dev/null
 strip --strip-unneeded "$motor"/lib/*.so.* 2>/dev/null || true
-printf '%s\n' "$WEBKIT" > "$motor/VERSAO"
-echo "==> Motor WebKitGTK $WEBKIT em $motor"
+printf '%s\n' "$marca" > "$motor/VERSAO"
+echo "==> Motor $nome $WEBKIT em $motor"
