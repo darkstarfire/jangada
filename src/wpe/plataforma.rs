@@ -425,9 +425,13 @@ impl GloveView {
     /// [`Modo::SemCaminho`](crate::gpu::Modo::SemCaminho): o buffer volta ao motor sem o aviso
     /// de quadro mostrado, e ele para de desenhar (em vez de mandar o próximo na hora, para
     /// falhar de novo).
-    pub fn tomar_quadro(&self) -> Option<Pixmap> {
+    ///
+    /// `destino`: o último quadro guardado desta página. Do mesmo tamanho, o novo é escrito
+    /// por cima dele (`Some(None)`), sem alocar outro a cada quadro; senão vem um novo
+    /// (`Some(Some(..))`). Se a leitura falhar, ele fica como estava.
+    pub fn tomar_quadro(&self, destino: Option<&mut Pixmap>) -> Option<Option<Pixmap>> {
         let buffer = self.imp().quadro.take()?;
-        let lido = para_pixmap(&buffer);
+        let lido = para_pixmap(&buffer, destino);
         let modo = match (self.gpu(), buffer.is::<BufferDMABuf>()) {
             (Some((g, _)), true) => g.leitura(lido.is_ok(), lido.as_ref().err().map(String::as_str).unwrap_or("")),
             (Some((g, _)), false) => g.modo(),
@@ -492,7 +496,10 @@ impl GloveView {
 /// o próprio motor mapeia (`import_to_pixels`), em linhas sem folga.
 ///
 /// `Err`: o motivo de não ter lido (um DMA-BUF que o driver não mapeia para a CPU).
-fn para_pixmap(buffer: &Buffer) -> Result<Pixmap, String> {
+///
+/// `destino` do mesmo tamanho: escrito por cima (`Ok(None)`), igual a um novo; senão,
+/// `Ok(Some(novo))`.
+fn para_pixmap(buffer: &Buffer, destino: Option<&mut Pixmap>) -> Result<Option<Pixmap>, String> {
     let (w, h) = (buffer.width(), buffer.height());
     if w <= 0 || h <= 0 {
         return Err(format!("quadro vazio ({w}x{h})"));
@@ -501,17 +508,25 @@ fn para_pixmap(buffer: &Buffer) -> Result<Pixmap, String> {
         Some(shm) => (shm.data().ok_or("o quadro SHM sem dados")?, shm.stride() as usize),
         None => (buffer.import_to_pixels().map_err(|e| e.to_string())?, w as usize * 4),
     };
-    let mut pm = Pixmap::new(w as u32, h as u32).ok_or("sem memória para o quadro")?;
+    let mut novo = None;
+    let pm = match destino {
+        Some(d) if (d.width(), d.height()) == (w as u32, h as u32) => d,
+        _ => novo.insert(Pixmap::new(w as u32, h as u32).ok_or("sem memória para o quadro")?),
+    };
     let largura = w as usize * 4;
     let destino = pm.data_mut();
     for y in 0..h as usize {
-        let Some(origem) = dados.get(y * linha..y * linha + largura) else { break };
+        let Some(origem) = dados.get(y * linha..y * linha + largura) else {
+            // Faltaram linhas: o resto transparente, como num quadro novo.
+            destino[y * largura..].fill(0);
+            break;
+        };
         let d = &mut destino[y * largura..(y + 1) * largura];
         for (o, px) in origem.as_chunks::<4>().0.iter().zip(d.as_chunks_mut::<4>().0) {
             px.copy_from_slice(&[o[2], o[1], o[0], o[3]]);
         }
     }
-    Ok(pm)
+    Ok(novo)
 }
 
 #[cfg(test)]
@@ -528,5 +543,30 @@ mod testes {
         let disp = d.available_input_devices();
         assert!(disp.contains(AvailableInputDevices::MOUSE | AvailableInputDevices::KEYBOARD));
         assert!(!disp.contains(AvailableInputDevices::TOUCHSCREEN));
+    }
+
+    /// O quadro escrito por cima do guardado (do mesmo tamanho) sai igual a um novo; de outro
+    /// tamanho, vem um novo. Com linhas faltando, o resto fica transparente nos dois.
+    #[test]
+    fn quadro_por_cima_do_guardado_sai_igual() {
+        let d = GloveDisplay::new();
+        let px: Vec<u8> = (0..3 * 2 * 4).map(|i| i as u8 * 9).collect();
+        let shm = wpe_platform::BufferSHM::new(&d, 3, 2, wpe_platform::PixelFormat::Argb8888, &glib::Bytes::from(&px[..]), 12);
+        let b: &Buffer = shm.upcast_ref();
+        let novo = para_pixmap(b, None).unwrap().unwrap();
+        let mut guardado = Pixmap::new(3, 2).unwrap();
+        guardado.fill(glove_ui::paint::tiny_skia::Color::from_rgba8(1, 2, 3, 255));
+        assert!(para_pixmap(b, Some(&mut guardado)).unwrap().is_none(), "escrito por cima");
+        assert_eq!(guardado.data(), novo.data());
+        let mut outro = Pixmap::new(4, 2).unwrap();
+        assert!(para_pixmap(b, Some(&mut outro)).unwrap().is_some_and(|p| p.data() == novo.data()), "outro tamanho: um novo");
+        // Só a primeira linha nos dados.
+        let curto = wpe_platform::BufferSHM::new(&d, 3, 2, wpe_platform::PixelFormat::Argb8888, &glib::Bytes::from(&px[..12]), 12);
+        let novo = para_pixmap(curto.upcast_ref(), None).unwrap().unwrap();
+        let mut guardado = Pixmap::new(3, 2).unwrap();
+        guardado.fill(glove_ui::paint::tiny_skia::Color::from_rgba8(1, 2, 3, 255));
+        assert!(para_pixmap(curto.upcast_ref(), Some(&mut guardado)).unwrap().is_none());
+        assert_eq!(guardado.data(), novo.data());
+        assert!(novo.data()[12..].iter().all(|&b| b == 0));
     }
 }

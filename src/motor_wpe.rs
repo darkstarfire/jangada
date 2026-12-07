@@ -575,6 +575,11 @@ impl<K: PartialEq, V> Guardados<K, V> {
         self.0.iter().find(|(k, _)| achar(k)).map(|(_, v)| v)
     }
 
+    /// Como [`Guardados::de`], para mudar o valor no lugar.
+    pub fn de_mut(&mut self, achar: impl Fn(&K) -> bool) -> Option<&mut V> {
+        self.0.iter_mut().find(|(k, _)| achar(k)).map(|(_, v)| v)
+    }
+
     pub fn reter(&mut self, ficar: impl Fn(&K) -> bool) {
         self.0.retain(|(k, _)| ficar(k));
     }
@@ -712,14 +717,17 @@ impl Lugar {
         }
         let sup = view.and_then(|v| v.wpe_view()).and_then(|v| v.downcast::<GloveView>().ok());
         if let (Some(view), Some(sup)) = (view, &sup)
-            && let Some(q) = sup.tomar_quadro()
+            && let Some(q) = sup.tomar_quadro(self.quadros.de_mut(|w| w.upgrade().as_ref() == Some(view)))
         {
             // No caminho SHM a página não tem superfície própria (nem `frame` do
             // compositor): o quadro aparece quando a janela o desenha, aqui.
             if crate::plataforma::depurar_quadros() {
                 eprintln!("jangada: quadro SHM na tela {} ms", crate::plataforma::ms());
             }
-            self.quadros.guardar(view.downgrade(), q);
+            // Escrito por cima do guardado (do mesmo tamanho), ou um novo no lugar dele.
+            if let Some(q) = q {
+                self.quadros.guardar(view.downgrade(), q);
+            }
         }
         // O quadro da CPU aparece sem GPU, para uma página sem subsuperfície, ou depois de o
         // compositor recusar um DMA-BUF (`Gpu::falhou`).
