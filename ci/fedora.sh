@@ -20,7 +20,8 @@ dnf install -y --setopt=install_weak_deps=False \
     libjxl-devel woff2-devel openjpeg2-devel cairo-devel \
     gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-bad-free-devel \
     mesa-libgbm-devel libdrm-devel libepoxy-devel wayland-devel wayland-protocols-devel \
-    libxkbcommon-devel at-spi2-core-devel libseccomp-devel systemd-devel expat-devel \
+    libxkbcommon-devel at-spi2-core-devel atk-devel at-spi2-atk-devel libseccomp-devel \
+    systemd-devel expat-devel \
     zlib-ng-compat-devel openssl-devel
 motor_raiz="$PWD/motor-fedora"
 # O SRTP do WebRTC é o do Fedora (o plugin srtp do gstreamer1-plugins-bad-free).
