@@ -13,13 +13,31 @@ trap 'rm -rf "$tmp"' EXIT
 raiz="$tmp/raiz"
 v=$(cat "$raiz/versao"); rm -f "$raiz/versao"
 motor=$(cat "$raiz/motor"); rm -f "$raiz/motor"
-# As dependências do motor (JANGADA_MOTOR_TIPO no preparar.sh).
-if [ "$motor" = wpe ]; then
+# As dependências do motor (JANGADA_MOTOR_TIPO e JANGADA_MOTOR no preparar.sh). Com o
+# motor junto (o WPE do CI: ci/fedora.sh), as bibliotecas que ele usa saem do rpm sozinho
+# (os Requires automáticos), menos as do próprio motor: essas não viram dependência nem
+# são oferecidas ao sistema.
+motor_pasta="$raiz/usr/lib/jangada/motor"
+excluir=""
+if [ "$motor" = wpe ] && [ -d "$motor_pasta" ]; then
+    motor_nome="WPE WebKit"
+    # Os plugins do GStreamer que o motor carrega ao rodar (o WebRTC: nice e o srtp do bad).
+    motor_deps="gstreamer1-plugins-base libnice-gstreamer1"
+    motor_desc="the WPE WebKit engine (built from the code published at wpewebkit.org and
+shipped in /usr/lib/jangada/motor)"
+    # Os nomes das bibliotecas do motor (libWPEWebKit-2.0, libsrtp2…), com o ponto escapado.
+    nomes=$(find "$motor_pasta/lib" -name '*.so*' \( -type f -o -type l \) | sed -e 's|.*/||' -e 's/\.so.*//' | sort -u | sed 's/[.+]/\\\\&/g' | paste -sd'|' -)
+    excluir="%global __requires_exclude ^($nomes)\\\\.so
+%global __provides_exclude_from ^/usr/lib/jangada/motor/.*\$"
+elif [ "$motor" = wpe ]; then
     motor_nome="WPE WebKit"
     motor_deps="wpewebkit >= 2.54"
+    motor_desc="the system WPE WebKit engine"
 else
     motor_nome="WebKitGTK"
     motor_deps="webkitgtk6.0 >= 2.42 gtk4 >= 4.14"
+    motor_desc="the system WebKitGTK engine (kept up to date by the
+distribution)"
 fi
 top="$tmp/rpm"
 mkdir -p "$top/SPECS" "$top/BUILD" "$top/RPMS" "$top/SOURCES" "$top/SRPMS" "$top/BUILDROOT"
@@ -41,11 +59,11 @@ Provides: glove-web
 Obsoletes: glove-web < 1.0.0
 Recommends: wl-clipboard curl gstreamer1-plugin-libav pipewire-gstreamer
 %global debug_package %{nil}
+$excluir
 %description
-The browser of the Glove desktop: the system WebKitGTK engine (kept up to date by the
-distribution) with Glove's own window, tabs, address bar and pages, in the classic or the
-modern look. Video codecs come from GStreamer (H.264 by OpenH264; the full set with the
-RPM Fusion gstreamer1-plugin-libav).
+The browser of the Glove desktop: $motor_desc with Glove's own window, tabs, address bar
+and pages, in the classic or the modern look. Video codecs come from GStreamer (H.264 by
+OpenH264; the full set with the RPM Fusion gstreamer1-plugin-libav).
 
 %install
 cp -a $raiz/. %{buildroot}/

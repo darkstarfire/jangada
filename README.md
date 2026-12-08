@@ -236,19 +236,22 @@ O que você baixa continua na pasta Downloads (é um arquivo seu, não um rastro
 
 ## Instalar
 
-Os pacotes saem na release de cada versão (`github.com/fabioaacarneiro/jangada/releases`):
+Os pacotes saem na release de cada versão (`github.com/fabioaacarneiro/jangada/releases`), todos
+com o motor **WPE WebKit** 2.54 (o porte: [`docs/COMPILAR-WPE.md`](docs/COMPILAR-WPE.md)). Onde a
+distribuição não tem o WPE 2.54 com a WPE Platform, ele vem compilado dentro do pacote, em
+`/usr/lib/jangada/motor` (a Jangada sobe a versão dele a cada correção); o resto (GStreamer,
+libsoup 3, ICU…) é da distribuição.
 
-- **Debian, Ubuntu e Glove OS:** `jangada_VERSÃO_amd64.deb` (`sudo apt install ./jangada_*.deb`:
-  o apt traz o WebKitGTK, o GTK 4 e o GStreamer). Vira o navegador padrão do sistema. Pelo
-  repositório do Glove OS: `sudo apt install jangada`.
+- **Debian trixie e Glove OS:** `jangada_VERSÃO_amd64.deb` (`sudo apt install ./jangada_*.deb`:
+  o apt traz as bibliotecas e o GStreamer). O motor vem junto, compilado no trixie: o pacote não
+  serve para o Ubuntu. Vira o navegador padrão do sistema. Pelo repositório do Glove OS:
+  `sudo apt install jangada`.
 - **Fedora:** `jangada-VERSÃO-1.x86_64.rpm` (`sudo dnf install ./jangada-*.rpm`), ou
-  `sudo dnf install jangada` pelo repositório do Glove.
+  `sudo dnf install jangada` pelo repositório do Glove. O motor vem junto.
 - **Arch:** `jangada-VERSÃO-1-x86_64.pkg.tar.zst` (`sudo pacman -U ./jangada-*.pkg.tar.zst`), ou
-  `sudo pacman -S jangada` pelo repositório do Glove.
+  `sudo pacman -S jangada` pelo repositório do Glove. O motor é o `wpewebkit` do Arch.
 - **Slackware -current:** `jangada-VERSÃO-x86_64-1_glove.tgz` (`sudo installpkg ./jangada-*.tgz`). O
-  Slackware não traz o WebKitGTK: ele vem compilado dentro do pacote (em `/usr/lib/jangada/motor`;
-  a Jangada sobe a versão dele a cada correção). O resto (GTK 4, GStreamer, libsoup 3) é do
-  Slackware; a descrição do pacote lista.
+  motor vem junto; a descrição do pacote lista o que ele usa do Slackware.
 - **Slackware 15.0:** o GTK 4 e o compilador dele são velhos para o WebKitGTK atual. Nele, a Jangada
   fica na **1.15** (motor do Chromium, branch `cef`), que o instalador do Glove escolhe sozinho.
 
@@ -277,13 +280,14 @@ em [`docs/COMPILAR-WPE.md`](docs/COMPILAR-WPE.md).
 A árvore dos arquivos vem sempre de `preparar.sh`, a mesma para todos os formatos. O `ci/` tem os
 scripts que compilam e conferem cada distribuição em contêiner (é o que a CI roda).
 
-A cada tag `v*`, o CI gera os pacotes (.deb, .rpm, Arch e Slackware), confere cada um instalando-o
-na própria distribuição (o .deb também no Ubuntu 24.04) e publica tudo na release. Os repositórios
-do Glove (apt, dnf e pacman) pegam os pacotes de lá. O do Slackware compila o motor
-(`ci/motor-slackware.sh`) e o guarda no cache do CI.
+A cada tag `v*`, o CI gera os pacotes (.deb, .rpm, Arch e Slackware) com o motor WPE, confere cada
+um instalando-o na própria distribuição e publica tudo na release. Os repositórios do Glove (apt,
+dnf e pacman) pegam os pacotes de lá. O Debian, o Fedora e o Slackware compilam o motor
+(`ci/motor-slackware.sh`, o mesmo script nos três) e o guardam no cache do CI; rodar o workflow
+"Pacotes da Jangada" à mão no master deixa o motor no cache antes da tag.
 
 ## Licença
 
-GPL-3.0-or-later. O motor (WebKitGTK) é LGPL-2.1, da distribuição (no Slackware, compilado do
-código publicado em webkitgtk.org).
+GPL-3.0-or-later. O motor (WPE WebKit nos pacotes, WebKitGTK na compilação padrão) é LGPL-2.1: o
+da distribuição, ou compilado do código publicado em wpewebkit.org.
 Nenhuma marca de terceiros: Jangada é arte e nome próprios do Glove OS.

@@ -1,7 +1,13 @@
-# A cada tag v*: compila a Jangada em cada distribuição (cada uma no seu contêiner) e
-# publica os pacotes na release: .deb (Debian, Ubuntu e Glove OS), .rpm (Fedora), o pacote
-# do Arch (.pkg.tar.zst) e o .tgz do Slackware. Cada pacote é instalado e conferido ali
-# mesmo (ci/*.sh): os programas têm de achar todas as bibliotecas.
+# A cada tag v*: compila a Jangada com o motor WPE em cada distribuição (cada uma no seu
+# contêiner) e publica os pacotes na release: .deb (Debian trixie e Glove OS), .rpm
+# (Fedora) e o pacote do Arch (.pkg.tar.zst); o .tgz do Slackware vem do slackware.yml.
+# Cada pacote é instalado e conferido ali mesmo (ci/*.sh): os programas têm de achar todas
+# as bibliotecas.
+#
+# O motor: o Arch tem o WPE 2.54 com a WPE Platform (o pacote depende dele); o Debian e o
+# Fedora não, e o motor é compilado aqui (ci/motor-slackware.sh: horas na primeira vez de
+# cada versão; depois vem do cache) e vai junto no pacote. Rodado à mão no master (sem
+# publicar), o workflow deixa o motor no cache do master, que as tags também leem.
 name: Pacotes da Jangada
 
 on:
@@ -13,10 +19,30 @@ permissions:
   contents: write
 
 jobs:
-  deb:
-    name: deb (Debian trixie)
+  pacotes:
+    name: ${{ matrix.distro }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 350
+    strategy:
+      # Uma distribuição que falha não derruba as outras.
+      fail-fast: false
+      matrix:
+        include:
+          - distro: deb
+            imagem: debian:trixie
+            script: ci/debian.sh
+            arquivos: pacotes/*.deb
+            motor: motor-debian
+          - distro: fedora
+            imagem: fedora:44
+            script: ci/fedora.sh
+            arquivos: pacotes/*.rpm
+            motor: motor-fedora
+          - distro: arch
+            imagem: archlinux:latest
+            script: ci/arch.sh
+            arquivos: pacotes/*.pkg.tar.zst
+            motor: ""
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,65 +55,32 @@ jobs:
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::Cargo.toml diz $v, mas a tag é $GITHUB_REF_NAME"; exit 1; }
 
-      - name: Compilar, empacotar e conferir (Debian trixie)
-        run: |
-          docker run --rm -v "$PWD:/src" -w /src debian:trixie sh -c '
-            set -e
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update
-            apt-get install -y --no-install-recommends build-essential pkg-config \
-              ca-certificates curl git dpkg-dev binutils xz-utils fontconfig fonts-dejavu-core \
-              libudev-dev libxkbcommon-dev libwebkitgtk-6.0-dev libgtk-4-dev
-            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-            . "$HOME/.cargo/env"
-            git config --global --add safe.directory "*"
-            ./empacotar.sh
-            ls -l pacotes/
-            # O apt instala as dependências do pacote (WebKitGTK, GTK 4, GStreamer): confere.
-            apt-get install -y ./pacotes/*.deb
-            . ci/comum.sh
-            conferir'
-
-      - name: Instalar no Ubuntu 24.04 (o pacote serve também nele)
-        run: |
-          docker run --rm -v "$PWD:/src" -w /src ubuntu:24.04 sh -c '
-            set -e
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update
-            apt-get install -y ./pacotes/*.deb
-            . ci/comum.sh
-            conferir'
-
-      - uses: actions/upload-artifact@v4
+      # O motor compilado fica guardado (só se compila de novo quando a receita dele muda).
+      - name: Cache do motor
+        id: motor
+        if: matrix.motor != ''
+        uses: actions/cache/restore@v4
         with:
-          name: pacote-deb
-          path: pacotes/*.deb
-          if-no-files-found: error
-          retention-days: 7
+          path: ${{ matrix.motor }}
+          key: ${{ matrix.motor }}-wpe-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
 
-  distros:
-    name: ${{ matrix.distro }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      # Uma distribuição que falha não derruba as outras.
-      fail-fast: false
-      matrix:
-        include:
-          - distro: fedora
-            imagem: fedora:44
-            arquivos: pacotes/*.rpm
-          - distro: arch
-            imagem: archlinux:latest
-            arquivos: pacotes/*.pkg.tar.zst
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-          fetch-depth: 1
+      - name: Liberar espaço (o motor ocupa uns 20 GB compilando)
+        if: matrix.motor != ''
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
 
       - name: Compilar, empacotar e conferir (${{ matrix.imagem }})
-        run: docker run --rm -v "$PWD:/src" -w /src ${{ matrix.imagem }} sh ci/${{ matrix.distro }}.sh
+        run: docker run --rm -v "$PWD:/src" -w /src ${{ matrix.imagem }} sh ${{ matrix.script }}
+
+      # O motor leva horas para compilar: fica guardado assim que existe, mesmo que um passo
+      # de depois falhe.
+      - name: Guardar o motor no cache
+        if: always() && matrix.motor != '' && steps.motor.outputs.cache-hit != 'true' && hashFiles(format('{0}/usr/lib/jangada/motor/VERSAO', matrix.motor)) != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ matrix.motor }}
+          key: ${{ matrix.motor }}-wpe-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
 
       - uses: actions/upload-artifact@v4
         with:
@@ -98,7 +91,7 @@ jobs:
 
   publicar:
     name: Publicar na release
-    needs: [deb, distros]
+    needs: [pacotes]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:

@@ -306,7 +306,16 @@ O workflow do motor WPE roda a cada push e pull request na branch `jangada-WPEWe
   - um cache do motor separado do do WebKitGTK;
   - o pacote vai como artefato, não para a release.
 
-Os pacotes publicados (`release.yml`, `slackware.yml`) continuam com o WebKitGTK.
+Desde a 2.2.5, os pacotes publicados (`release.yml`, `slackware.yml`) saem com o motor WPE:
+- **.deb** (`ci/debian.sh`) e **.rpm** (`ci/fedora.sh`): o motor compilado no contêiner do
+  Debian trixie e do Fedora (`ci/motor-slackware.sh` com `MOTOR_SRTP=sistema`: o SRTP é o
+  plugin do gst-plugins-bad deles) vai junto em `/usr/lib/jangada/motor`. As dependências
+  saem do `dpkg-shlibdeps` e dos Requires automáticos do rpm, sem as bibliotecas do motor;
+- **Arch** (`ci/arch.sh`): depende do `wpewebkit` do Arch;
+- **Slackware** (`slackware.yml`): o mesmo motor e a mesma chave de cache do job manual
+  acima.
+
+A compilação padrão (`cargo build`) continua com o WebKitGTK.
 
 ### 2.4 Medir
 

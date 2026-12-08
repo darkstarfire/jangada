@@ -28,6 +28,10 @@
 #   (ci/srtp-motor.sh, que também confere o resto antes da compilação).
 # ENABLE_WEB_RTC=OFF: o motor sem o WebRTC (menor, sem essas dependências; só o
 # RTCPeerConnection falta).
+# MOTOR_SRTP=sistema: o SRTP é o da distribuição (o plugin srtp do gst-plugins-bad dela,
+# como no Debian e no Fedora), e o ci/srtp-motor.sh não roda.
+# O script serve também ao Debian e ao Fedora (ci/debian.sh, ci/fedora.sh): o motor WPE
+# vai junto nos pacotes deles, porque nenhum dos dois tem o WPE 2.54 com a WPE Platform.
 set -e
 cd "$(dirname "$0")/.."
 destino=${1:?uso: sh ci/motor-slackware.sh PASTA}
@@ -95,7 +99,9 @@ rm -rf "$destino"
 mkdir -p "$destino"
 # O SRTP do WebRTC antes do motor: confere as dependências do WebRTC em segundos, e não
 # depois das horas da compilação.
-[ "$webrtc" = ON ] && sh ci/srtp-motor.sh "$destino"
+if [ "$webrtc" = ON ] && [ "${MOTOR_SRTP:-}" != sistema ]; then
+    sh ci/srtp-motor.sh "$destino"
+fi
 trab=$(mktemp -d)
 trap 'rm -rf "$trab"' EXIT
 cd "$trab"
