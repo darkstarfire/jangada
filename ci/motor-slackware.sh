@@ -34,9 +34,8 @@ destino=${1:?uso: sh ci/motor-slackware.sh PASTA}
 # A versão do motor (a mesma linha das distribuições; subir aqui a cada correção).
 WEBKIT=2.54.3
 WEBKIT_SHA256=2779c1b46f88762e8400650271ba14452dc4e30b37059981552d8b562b7d0862
-# A sha512 do mesmo arquivo: o endereço dele no cache de fontes do Fedora (o segundo
-# endereço; o webkitgtk.org entrega outra coisa aos runners do GitHub). A soma conferida
-# continua a sha256 acima.
+# A sha512 do mesmo arquivo: o endereço dele no cache de fontes do Fedora, o segundo
+# endereço, se o webkitgtk.org não responder. A soma conferida continua a sha256 acima.
 WEBKIT_SHA512=92421344d97b6c6be6a69cb26863afa124b95b26b9787df3da5997fd5428b400c58fc9b5997c20b2949216d028a1be3b3cd7d4ca20e5bdf3fb6fa6b1ad6525d4
 # O WPE WebKit da mesma versão (a soma é a publicada em wpewebkit.org, no .sums).
 WPE_SHA256=787afd32ae23eac061621465390f44a462e874a9ebaba0b65521d7237fa8a5e4
@@ -59,8 +58,10 @@ UNIFDEF_SHA256=43ce0f02ecdcdc723b2475575563ddb192e988c886d368260bc0a63aee3ac400
 # conexão, e sem outro a compilação inteira parava ali.
 #   baixar ARQUIVO SOMA ENDEREÇO...
 baixar() {
+    # Nomes só desta função: o sh não tem variável local, e um `soma` aqui trocava a soma do
+    # motor pela do unifdef (baixado antes, pela mesma função) e nenhum download batia.
     arquivo=$1
-    soma=$2
+    b_soma=$2
     shift 2
     # Cada endereço tem três tentativas: um download que chega truncado ou estragado (o curl
     # não acusa, só a soma) já derrubou a compilação inteira; agora ele é baixado de novo.
@@ -68,7 +69,7 @@ baixar() {
         for tentativa in 1 2 3; do
             rm -f "$arquivo"
             if curl -4 -fsSL --retry 3 --retry-all-errors --max-time 900 -o "$arquivo" "$endereco" || wget -4 -q -O "$arquivo" "$endereco"; then
-                echo "$soma  $arquivo" | sha256sum -c - && return 0
+                echo "$b_soma  $arquivo" | sha256sum -c - && return 0
                 echo "motor-slackware.sh: $arquivo veio com a soma errada (tentativa $tentativa de 3)" >&2
                 # O que chegou no lugar (uma página HTML de bloqueio, um arquivo cortado): o log diz.
                 echo "motor-slackware.sh: chegaram $(wc -c < "$arquivo") bytes: $(file -b "$arquivo" 2>/dev/null || head -c 200 "$arquivo" | tr -c "[:print:]" " ")" >&2
