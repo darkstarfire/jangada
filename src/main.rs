@@ -42,6 +42,9 @@ mod plataforma;
 #[cfg(feature = "motor-wpe")]
 #[path = "wpe/ritmo.rs"]
 mod ritmo;
+#[cfg(feature = "motor-wpe")]
+#[path = "wpe/render_mail.rs"]
+mod render_mail;
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -4391,6 +4394,8 @@ Options:
                           (--yes: do not ask for confirmation)
   --extensions            list the installed extensions
   --remove ID             remove an installed extension
+  --render-mail           draw HTML e-mails for Glove Mail (WPE engine only;
+                          JSON requests on standard input, one per line)
   --version               print the version
   --help                  print this help
 ";
@@ -4559,6 +4564,14 @@ fn main() -> std::process::ExitCode {
         Some("--install") => return instalar_pela_linha(&args[2..]),
         // O ajudante dos torrents (a Jangada o liga sozinha; ele fica rodando à parte).
         Some("--torrent-daemon") => return torrent::ajudante(),
+        // O ajudante do Correio do Glove: desenha o HTML dos e-mails (só com o motor WPE).
+        #[cfg(feature = "motor-wpe")]
+        Some("--render-mail") => return render_mail::ajudante(),
+        #[cfg(not(feature = "motor-wpe"))]
+        Some("--render-mail") => {
+            eprintln!("jangada: --render-mail precisa do motor WPE");
+            return 2.into();
+        }
         Some("--extensions") => {
             for e in extensoes::listar() {
                 println!("{}\t{} {}\t{}", e.id, e.nome, e.versao, if e.ativa { "ativa" } else { "desligada" });

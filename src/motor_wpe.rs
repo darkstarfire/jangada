@@ -155,6 +155,23 @@ pub fn nova_pagina(view: &WebView, _p: &Rc<RefCell<Pagina>>) {
     });
 }
 
+/// Uma página sem a janela do glove-ui (o `--render-mail`): na janela do motor, mapeada
+/// com `w`×`h` pontos e na escala `escala`.
+pub fn pagina_solta(view: &WebView, w: i32, h: i32, escala: f64) {
+    let Some(v) = view.wpe_view() else { return };
+    JANELA.with(|j| {
+        v.set_toplevel(Some(j));
+        j.scale_changed(escala);
+    });
+    v.set_visible(true);
+    if (v.width(), v.height()) != (w, h) {
+        v.resized(w, h);
+    }
+    if !v.is_mapped() {
+        v.map();
+    }
+}
+
 /// O canal do `window.print()` (no mundo da página).
 const CANAL_IMPRIMIR: &str = "jangadaImprimir";
 
