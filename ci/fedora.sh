@@ -23,12 +23,13 @@ dnf install -y --setopt=install_weak_deps=False \
     libxkbcommon-devel at-spi2-core-devel atk-devel at-spi2-atk-devel libseccomp-devel \
     systemd-devel expat-devel \
     zlib-ng-compat-devel openssl-devel
-# As bibliotecas do Ruby que os geradores do motor usam (json, yaml, erb, getoptlong): no
-# Fedora são pacotes à parte, e o getoptlong saiu do Ruby 4. Num dnf separado, que pula os
-# nomes que não existirem: um nome diferente não derruba o resto.
+# As bibliotecas do Ruby que os geradores do motor usam (json, yaml, erb): no Fedora são
+# pacotes à parte. Num dnf separado, que pula os nomes que não existirem: um nome diferente
+# não derruba o resto. (O getoptlong, que saiu do Ruby 4 e o Fedora não empacota, só é
+# usado pelo libpas/export.rb, que a compilação não roda.)
 dnf install -y --setopt=install_weak_deps=False --skip-unavailable \
-    ruby-default-gems rubygem-json rubygem-psych rubygem-erb rubygem-getoptlong
-ruby -e 'require "json"; require "yaml"; require "erb"; require "getoptlong"; puts "ruby: as bibliotecas dos geradores carregam"'
+    ruby-default-gems rubygem-json rubygem-psych rubygem-erb
+ruby -e 'require "json"; require "yaml"; require "erb"; puts "ruby: as bibliotecas dos geradores carregam"'
 motor_raiz="$PWD/motor-fedora"
 # O SRTP do WebRTC é o do Fedora (o plugin srtp do gstreamer1-plugins-bad-free).
 MOTOR_SRTP=sistema JANGADA_MOTOR_TIPO=wpe sh ci/motor-slackware.sh "$motor_raiz"
