@@ -7,10 +7,11 @@
 set -e
 cd "$(dirname "$0")/.."
 . ci/comum.sh
-# O que o WPE WebKit pede para compilar, o WebRTC (OpenSSL, o gst-plugins-bad-free) e o
+# O que o WPE WebKit pede para compilar (o ruby com o rubygems: sem ele o ruby nem abre, e
+# os pacotes fracos não vêm), o WebRTC (OpenSSL, o gst-plugins-bad-free) e o
 # da Jangada (o clang: o bindgen do xkbcommon-sys, no motor WPE).
 dnf install -y --setopt=install_weak_deps=False \
-    gcc gcc-c++ make cmake ninja-build gperf unifdef ruby perl python3 pkgconf-pkg-config \
+    gcc gcc-c++ make cmake ninja-build gperf unifdef ruby rubygems perl python3 pkgconf-pkg-config \
     rpm-build curl ca-certificates findutils tar gzip which xz git patchelf clang clang-devel \
     fontconfig dejavu-sans-fonts \
     glib2-devel libsoup3-devel libxml2-devel libxslt-devel sqlite-devel libgcrypt-devel \
