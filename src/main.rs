@@ -235,6 +235,17 @@ fn subir_limite_de_arquivos() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn aba_arrastada() {
+        use super::mover_aba;
+        // The dragged one goes along; the chosen one keeps being the same tab.
+        assert_eq!(mover_aba(1, 1, 3), 3);
+        assert_eq!(mover_aba(2, 0, 3), 1);
+        assert_eq!(mover_aba(2, 4, 1), 3);
+        assert_eq!(mover_aba(0, 2, 3), 0);
+        assert_eq!(mover_aba(4, 1, 3), 4);
+    }
+
+    #[test]
     fn o_limite_de_arquivos_sobe_ate_o_rigido() {
         use super::{limite_de_arquivos, ARQUIVOS_ABERTOS};
         // A sessão do Glove: 1024 de 4096; o motor fica com 4096.
@@ -422,6 +433,32 @@ struct Aba {
     icone: Option<Canvas>,
 }
 
+/// A tab held down in the strip: it follows the mouse once it moves a few points, and
+/// the others make room for it.
+#[derive(Clone, Copy)]
+struct ArrastoAba {
+    /// Where the tab is now (it changes as it passes the others).
+    i: usize,
+    /// The mouse from the tab's left edge, when it was pressed.
+    pega: f32,
+    /// The mouse when it was pressed.
+    x0: f32,
+    movendo: bool,
+}
+
+/// The new place of tab `de` moved to `para`, and where the chosen tab `atual` ends up.
+fn mover_aba(atual: usize, de: usize, para: usize) -> usize {
+    if atual == de {
+        para
+    } else if de < atual && atual <= para {
+        atual - 1
+    } else if para <= atual && atual < de {
+        atual + 1
+    } else {
+        atual
+    }
+}
+
 /// Um prompt() de uma página à espera do texto (numa janela própria).
 struct Pergunta {
     pagina: std::rc::Weak<std::cell::RefCell<motor::Pagina>>,
@@ -572,6 +609,8 @@ struct Navegador {
     aba_primeira: usize,
     aba_seguida: (usize, usize),
     aba_rolagem: f32,
+    /// The tab being dragged to another place in the strip (held down on it).
+    arrasto_aba: Option<ArrastoAba>,
     /// O prompt() de uma página à espera da resposta.
     pergunta_js: Option<Pergunta>,
     /// O lugar das páginas na janela (embaixo do desenho da Jangada).
@@ -1435,38 +1474,56 @@ impl Navegador {
             self.aba_rolagem = 0.0;
         }
         let x_abas = if rola { x0 + seta + 2.0 } else { x0 };
+        let ultima = (primeira + cabem).min(total);
+        // Dragging a tab: past a few points it follows the mouse, and when its middle passes
+        // the middle of a neighbour they swap places (the strip shows the new order at once).
+        let px = ui.pointer().0;
+        let mut flutua: Option<(usize, f32)> = None;
+        if let Some(mut a) = self.arrasto_aba {
+            if !ui.mouse_down() || a.i >= total {
+                self.arrasto_aba = None;
+            } else {
+                a.movendo |= (px - a.x0).abs() > 5.0;
+                if a.movendo {
+                    let passo = tw + gap;
+                    let x = (px - a.pega).clamp(x_abas, x_abas + (ultima - primeira).saturating_sub(1) as f32 * passo);
+                    let para = (primeira + ((x - x_abas) / passo).round().max(0.0) as usize).min(ultima.saturating_sub(1)).min(total - 1);
+                    if para != a.i {
+                        let aba = self.abas.remove(a.i);
+                        self.abas.insert(para, aba);
+                        self.atual = mover_aba(self.atual, a.i, para);
+                        // The strip keeps where it is (the chosen tab did not change).
+                        self.aba_seguida = (self.atual, total);
+                        a.i = para;
+                    }
+                    flutua = Some((a.i, x));
+                    ui.redraw = true;
+                }
+                self.arrasto_aba = Some(a);
+            }
+        }
         let mut acao: Option<(usize, bool)> = None;
         let mut fim = x_abas;
-        for i in primeira..(primeira + cabem).min(total) {
+        let mut solta: Option<Rect> = None;
+        for i in primeira..ultima {
             let r = Rect::new(x_abas + (i - primeira) as f32 * (tw + gap), y + 4.0, tw, ABAS_H - 8.0);
             fim = r.x + r.w + gap;
+            // The dragged one is drawn last, over the others, where the mouse has it.
+            if let Some((fi, fx)) = flutua {
+                if fi == i {
+                    solta = Some(Rect::new(fx, r.y, r.w, r.h));
+                    continue;
+                }
+            }
             let h = ui.hit(r);
             let sel = i == self.atual;
-            if sel {
-                ui.c.fill(rrect(r.x, r.y + 1.0, r.w, r.h, 7.0), &solid(rgba(0, 0, 0, if escuro { 70 } else { 30 })));
-                ui.c.fill(rrect(r.x, r.y, r.w, r.h, 7.0), &solid(escolhida));
-            } else {
-                ui.c.fill(rrect(r.x, r.y, r.w, r.h, 7.0), &solid(if h.hover { acesa } else { apagada }));
-            }
-            let (titulo, url) = {
-                let p = self.abas[i].p.borrow();
-                (p.title.clone(), p.url.clone())
-            };
-            let titulo = if !titulo.is_empty() { titulo } else if self.eh_inicio(&url) { tr!("Início").to_string() } else { site(&mostrar(&url)) };
-            let tem_icone = self.abas[i].icone.is_some();
-            let iw = if tem_icone { 20.0 } else { 0.0 };
-            let t = ui.fonts.ellipsize(&titulo, 12.0, false, r.w - 48.0 - iw);
-            let lw = ui.fonts.measure(&t, 12.0, false);
-            let lx = r.x + (r.w - lw - iw) / 2.0 + iw;
-            if let Some(ic) = &self.abas[i].icone {
-                ui.c.draw_canvas(ic, lx - iw, r.y + (r.h - 16.0) / 2.0);
-            }
-            let cor = if privada { if sel { rgba(242, 240, 250, 255) } else { rgba(176, 172, 196, 255) } } else if sel { tinta() } else { rgba(90, 90, 96, 255) };
-            ui.fonts.draw(ui.c, &t, lx, r.y + r.h / 2.0 + 4.5, 12.0, false, cor);
+            self.pintar_aba(ui, r, i, sel, h.hover, (apagada, acesa, escolhida), escuro, privada);
             // O × aparece ao passar o mouse (e na escolhida), à esquerda.
+            let mut sobre_x = false;
             if h.hover || sel {
                 let cr = Rect::new(r.x + 6.0, r.y + (r.h - 16.0) / 2.0, 16.0, 16.0);
                 let ch = ui.hit(cr);
+                sobre_x = ch.hover;
                 if ch.hover {
                     ui.c.fill(rrect(cr.x, cr.y, cr.w, cr.h, 4.0), &solid(rgba(0, 0, 0, 30)));
                 }
@@ -1482,9 +1539,18 @@ impl Navegador {
                 acao = Some((i, true));
                 continue;
             }
+            // Held down (not on the ×): it may be dragged to another place.
+            if h.pressed && !sobre_x {
+                self.arrasto_aba = Some(ArrastoAba { i, pega: px - r.x, x0: px, movendo: false });
+            }
             if h.clicked {
                 acao = Some((i, false));
             }
+        }
+        if let (Some(r), Some((i, _))) = (solta, flutua) {
+            // A little shadow under it: it is lifted from the strip.
+            ui.c.fill(rrect(r.x, r.y + 2.0, r.w, r.h, 7.0), &solid(rgba(0, 0, 0, if escuro { 90 } else { 45 })));
+            self.pintar_aba(ui, r, i, i == self.atual, true, (apagada, acesa, escolhida), escuro, privada);
         }
         // As setas da faixa que rola (apagadas na ponta).
         if rola {
@@ -1511,6 +1577,32 @@ impl Navegador {
         // O espaço livre arrasta a janela (e dois cliques dão o zoom).
         ui.toolbar_drag(Rect::new(0.0, y, w, ABAS_H));
         ABAS_H
+    }
+
+    /// One tab of the strip: its background, the site's icon and the title in the middle.
+    #[allow(clippy::too_many_arguments)]
+    fn pintar_aba(&self, ui: &mut Ui, r: Rect, i: usize, sel: bool, hover: bool, (apagada, acesa, escolhida): (Color, Color, Color), escuro: bool, privada: bool) {
+        if sel {
+            ui.c.fill(rrect(r.x, r.y + 1.0, r.w, r.h, 7.0), &solid(rgba(0, 0, 0, if escuro { 70 } else { 30 })));
+            ui.c.fill(rrect(r.x, r.y, r.w, r.h, 7.0), &solid(escolhida));
+        } else {
+            ui.c.fill(rrect(r.x, r.y, r.w, r.h, 7.0), &solid(if hover { acesa } else { apagada }));
+        }
+        let (titulo, url) = {
+            let p = self.abas[i].p.borrow();
+            (p.title.clone(), p.url.clone())
+        };
+        let titulo = if !titulo.is_empty() { titulo } else if self.eh_inicio(&url) { tr!("Início").to_string() } else { site(&mostrar(&url)) };
+        let tem_icone = self.abas[i].icone.is_some();
+        let iw = if tem_icone { 20.0 } else { 0.0 };
+        let t = ui.fonts.ellipsize(&titulo, 12.0, false, r.w - 48.0 - iw);
+        let lw = ui.fonts.measure(&t, 12.0, false);
+        let lx = r.x + (r.w - lw - iw) / 2.0 + iw;
+        if let Some(ic) = &self.abas[i].icone {
+            ui.c.draw_canvas(ic, lx - iw, r.y + (r.h - 16.0) / 2.0);
+        }
+        let cor = if privada { if sel { rgba(242, 240, 250, 255) } else { rgba(176, 172, 196, 255) } } else if sel { tinta() } else { rgba(90, 90, 96, 255) };
+        ui.fonts.draw(ui.c, &t, lx, r.y + r.h / 2.0 + 4.5, 12.0, false, cor);
     }
 
     /// A barra dos favoritos (Visualizar ▸ Barra de Favoritos), embaixo do endereço.
@@ -4739,6 +4831,7 @@ fn main() -> std::process::ExitCode {
         aba_primeira: 0,
         aba_seguida: (0, 0),
         aba_rolagem: 0.0,
+        arrasto_aba: None,
         pergunta_js: None,
         lugar: None,
         a_vista: None,
