@@ -36,4 +36,6 @@ dpkg-deb -f pacotes/jangada_*.deb Depends
 # O apt instala as dependências do pacote (as bibliotecas do motor, o GStreamer): confere.
 apt-get install -y ./pacotes/jangada_*.deb
 conferir
+# O gst-inspect-1.0, para a conferência dos plugins do WebRTC (o contêiner não o tem).
+apt-get install -y --no-install-recommends gstreamer1.0-tools
 conferir_motor
