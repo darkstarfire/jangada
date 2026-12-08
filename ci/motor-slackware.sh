@@ -34,6 +34,10 @@ destino=${1:?uso: sh ci/motor-slackware.sh PASTA}
 # A versão do motor (a mesma linha das distribuições; subir aqui a cada correção).
 WEBKIT=2.54.3
 WEBKIT_SHA256=2779c1b46f88762e8400650271ba14452dc4e30b37059981552d8b562b7d0862
+# A sha512 do mesmo arquivo: o endereço dele no cache de fontes do Fedora (o segundo
+# endereço; o webkitgtk.org entrega outra coisa aos runners do GitHub). A soma conferida
+# continua a sha256 acima.
+WEBKIT_SHA512=92421344d97b6c6be6a69cb26863afa124b95b26b9787df3da5997fd5428b400c58fc9b5997c20b2949216d028a1be3b3cd7d4ca20e5bdf3fb6fa6b1ad6525d4
 # O WPE WebKit da mesma versão (a soma é a publicada em wpewebkit.org, no .sums).
 WPE_SHA256=787afd32ae23eac061621465390f44a462e874a9ebaba0b65521d7237fa8a5e4
 tipo=${JANGADA_MOTOR_TIPO:-gtk}
@@ -43,8 +47,9 @@ case $webrtc in
     *) echo "motor-slackware.sh: ENABLE_WEB_RTC deve ser ON ou OFF" >&2; exit 1 ;;
 esac
 case $tipo in
-    gtk) nome=WebKitGTK; pacote=webkitgtk; soma=$WEBKIT_SHA256; site=https://webkitgtk.org/releases ;;
-    wpe) nome="WPE WebKit"; pacote=wpewebkit; soma=$WPE_SHA256; site=https://wpewebkit.org/releases ;;
+    gtk) nome=WebKitGTK; pacote=webkitgtk; soma=$WEBKIT_SHA256; site=https://webkitgtk.org/releases
+        espelho=https://src.fedoraproject.org/repo/pkgs/webkitgtk/webkitgtk-$WEBKIT.tar.xz/sha512/$WEBKIT_SHA512/webkitgtk-$WEBKIT.tar.xz ;;
+    wpe) nome="WPE WebKit"; pacote=wpewebkit; soma=$WPE_SHA256; site=https://wpewebkit.org/releases; espelho="" ;;
     *) echo "motor-slackware.sh: JANGADA_MOTOR_TIPO deve ser gtk ou wpe" >&2; exit 1 ;;
 esac
 UNIFDEF=2.12
@@ -65,6 +70,8 @@ baixar() {
             if curl -4 -fsSL --retry 3 --retry-all-errors --max-time 900 -o "$arquivo" "$endereco" || wget -4 -q -O "$arquivo" "$endereco"; then
                 echo "$soma  $arquivo" | sha256sum -c - && return 0
                 echo "motor-slackware.sh: $arquivo veio com a soma errada (tentativa $tentativa de 3)" >&2
+                # O que chegou no lugar (uma página HTML de bloqueio, um arquivo cortado): o log diz.
+                echo "motor-slackware.sh: chegaram $(wc -c < "$arquivo") bytes: $(file -b "$arquivo" 2>/dev/null || head -c 200 "$arquivo" | tr -c "[:print:]" " ")" >&2
             fi
             [ "$tentativa" = 3 ] || sleep 10
         done
@@ -106,7 +113,8 @@ if [ -n "$MOTOR_CODIGO" ]; then
     cp "$MOTOR_CODIGO" "$pacote-$WEBKIT.tar.xz"
     echo "$soma  $pacote-$WEBKIT.tar.xz" | sha256sum -c -
 else
-    baixar "$pacote-$WEBKIT.tar.xz" "$soma" "$site/$pacote-$WEBKIT.tar.xz"
+    # shellcheck disable=SC2086
+    baixar "$pacote-$WEBKIT.tar.xz" "$soma" "$site/$pacote-$WEBKIT.tar.xz" $espelho
 fi
 tar xf "$pacote-$WEBKIT.tar.xz"
 cd "$pacote-$WEBKIT"
