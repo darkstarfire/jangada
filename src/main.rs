@@ -34,8 +34,8 @@ mod gpu;
 #[cfg(feature = "motor-wpe")]
 mod motor_wpe;
 #[cfg(feature = "motor-wpe")]
-#[path = "wpe/pdf.rs"]
-mod pdf;
+#[path = "wpe/imprimir.rs"]
+mod imprimir;
 #[cfg(feature = "motor-wpe")]
 #[path = "wpe/plataforma.rs"]
 mod plataforma;
@@ -4318,6 +4318,10 @@ impl App for Navegador {
             folha.top = top;
             if !ui.print_sheet(&mut folha) {
                 self.imprimir = Some(folha);
+            } else {
+                // O PDF da folha estava na memória ($XDG_RUNTIME_DIR): sai com ela.
+                #[cfg(feature = "motor-wpe")]
+                imprimir::impressao_fechada();
             }
             return;
         }

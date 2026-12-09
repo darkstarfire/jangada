@@ -213,6 +213,15 @@ msgstr "Not found"
 msgid "Não foi possível salvar o PDF."
 msgstr "Could not save the PDF."
 
+msgid "Este motor WPE não gera PDF (falta o remendo de impressão)."
+msgstr "This WPE engine cannot make PDFs (it lacks the printing patch)."
+
+msgid "Já há um PDF sendo preparado."
+msgstr "A PDF is already being prepared."
+
+msgid "O motor devolveu um PDF inválido."
+msgstr "The engine returned an invalid PDF."
+
 msgid "O DuckDuckGo, o Ecosia, o Brave Search e o Startpage não guardam o que você busca."
 msgstr "DuckDuckGo, Ecosia, Brave Search and Startpage do not keep what you search for."
 
