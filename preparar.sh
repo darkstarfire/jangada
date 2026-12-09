@@ -75,7 +75,7 @@ Icon=jangada
 Terminal=false
 Categories=Network;WebBrowser;
 MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/magnet;application/x-bittorrent;
-StartupWMClass=glove.Browser
+StartupWMClass=jangada
 Keywords=web;internet;navegador;browser;
 DESK
 cp README.md "$tmp/usr/share/doc/jangada/"

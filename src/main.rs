@@ -4131,22 +4131,22 @@ impl App for Navegador {
         // As Preferências numa janela própria.
         if std::mem::take(&mut self.prefs) {
             self.secao = if self.pergunta != 0 { Secao::Privacidade } else { self.secao };
-            ui.open_window(JANELA_PREFS, WindowOptions { title: tr!("Preferências da Jangada").into(), app_id: "glove.Browser".into(), size: (600, 420), fixed: true, min_size: None });
+            ui.open_window(JANELA_PREFS, WindowOptions { title: tr!("Preferências da Jangada").into(), app_id: "jangada".into(), size: (600, 420), fixed: true, min_size: None });
         }
         if std::mem::take(&mut self.hist_abrir) {
             self.hist_lista = ajustes::historico();
             self.hist_busca.clear();
             self.hist_sel = None;
-            ui.open_window(JANELA_HIST, WindowOptions { title: tr!("Histórico").into(), app_id: "glove.Browser".into(), size: (720, 480), fixed: false, min_size: Some((420, 260)) });
+            ui.open_window(JANELA_HIST, WindowOptions { title: tr!("Histórico").into(), app_id: "jangada".into(), size: (720, 480), fixed: false, min_size: Some((420, 260)) });
         }
         if std::mem::take(&mut self.imp_abrir) {
             self.imp_fontes = importar::fontes();
             self.imp_escolha = 0;
             self.imp_msg = None;
-            ui.open_window(JANELA_IMPORTAR, WindowOptions { title: tr!("Importar de Outro Navegador").into(), app_id: "glove.Browser".into(), size: (460, 330), fixed: true, min_size: None });
+            ui.open_window(JANELA_IMPORTAR, WindowOptions { title: tr!("Importar de Outro Navegador").into(), app_id: "jangada".into(), size: (460, 330), fixed: true, min_size: None });
         }
         if std::mem::take(&mut self.down_abrir) {
-            ui.open_window(JANELA_DOWN, WindowOptions { title: tr!("Downloads").into(), app_id: "glove.Browser".into(), size: (660, 400), fixed: false, min_size: Some((560, 240)) });
+            ui.open_window(JANELA_DOWN, WindowOptions { title: tr!("Downloads").into(), app_id: "jangada".into(), size: (660, 400), fixed: false, min_size: Some((560, 240)) });
         }
         // O botão vermelho da barra.
         if std::mem::take(&mut self.fechar_janela) && self.close_requested() {
@@ -4229,7 +4229,7 @@ impl App for Navegador {
         // prompt(): a pergunta numa janela própria, com o campo do texto (uma de cada vez).
         if let (Some((motor::Dialogo::Pergunta(sugerido), msg, cb)), None, Some(a)) = (&dialog, &self.pergunta_js, self.aba()) {
             self.pergunta_js = Some(Pergunta { pagina: std::rc::Rc::downgrade(&a.p), dialogo: cb.clone(), site: site(&self.url_atual()), mensagem: msg.clone(), texto: sugerido.clone(), focar: true });
-            ui.open_window(JANELA_PERGUNTA, WindowOptions { title: tr!("Pergunta da página").into(), app_id: "glove.Browser".into(), size: (440, 190), fixed: true, min_size: None });
+            ui.open_window(JANELA_PERGUNTA, WindowOptions { title: tr!("Pergunta da página").into(), app_id: "jangada".into(), size: (440, 190), fixed: true, min_size: None });
         }
         // (alert e confirm vão pelo alerta do Glove, mais abaixo.)
         let dialog = dialog.filter(|d| !matches!(d.0, motor::Dialogo::Pergunta(_)));
@@ -4735,7 +4735,7 @@ fn main() -> std::process::ExitCode {
         })
     };
     // O GTK antes do motor (as abas são widgets dele).
-    glib::set_prgname(Some("glove.Browser"));
+    glib::set_prgname(Some("jangada"));
     #[cfg(feature = "motor-gtk")]
     if glove_ui::gtk::init().is_err() {
         eprintln!("jangada: sem tela (o GTK não abriu)");
@@ -4879,7 +4879,7 @@ fn main() -> std::process::ExitCode {
     // A janela principal sem a barra de título do Glove: os botões ficam na barra da
     // Jangada (como no Safari), e sobra mais espaço para a página.
     glove_ui::use_own_frame_main();
-    let opts = WindowOptions { title: "Jangada".into(), app_id: "glove.Browser".into(), size: tamanho_inicial(), fixed: false, min_size: Some((560, 380)) };
+    let opts = WindowOptions { title: "Jangada".into(), app_id: "jangada".into(), size: tamanho_inicial(), fixed: false, min_size: Some((560, 380)) };
     // Torrents guardados de antes: o ajudante volta a rodar e continua de onde parou.
     torrent::retomar_se_preciso();
     let r = run(opts, nav);
