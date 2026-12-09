@@ -1,3 +1,7 @@
 [submodule "ui"]
 	path = ui
 	url = https://github.com/fabioaacarneiro/glove-ui.git
+[submodule "wpewebkit"]
+	path = motor/wpewebkit
+	url = https://github.com/darkstarfire/wpewebkit.git
+	branch = jangada-impressao-pdf

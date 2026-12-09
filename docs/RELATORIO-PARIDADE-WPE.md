@@ -200,6 +200,7 @@ passou a rodar no WPE.
   imagem da página).
 - `window.print()`: um script no começo de cada página troca o `print` por uma mensagem à
   Jangada (o WPE não tem o sinal `print`).
+- (Os dois itens acima foram substituídos pelo PDF vetorial do motor remendado: 7.29.)
 - **Ferramentas do Desenvolvedor**: o WPE não abre o inspetor numa janela; com elas
   ligadas nas Preferências (ou com `--debug PORTA`), o inspetor remoto do motor sobe num
   servidor só deste computador e o Ctrl+Shift+I o abre numa aba. **Parcial**: o servidor
@@ -310,7 +311,7 @@ tela acesa:
 | Uma tecla apertada na página ficava presa se o teclado saísse dela; com tecla morta, a subida ia com outro keysym ("a" em vez de "á") | **Corrigido** | As teclas apertadas sobem na página quando o teclado vai para um campo, outra aba ou a janela perde o foco; a subida leva o keysym da descida |
 | A rolagem do touchpad nunca avisava o fim do gesto | **Corrigido** | glove-ui: `Ui::scroll_stopped()` (`axis_stop`); a página recebe a rolagem com `is_stop` |
 | Copiar lia a seleção só do documento principal | **Parcial** | Desce pelos iframes do mesmo site; num iframe de outro site, nada (precisa de uma `WPEClipboard`). Recortar apaga a seleção do momento da resposta |
-| PDF de página muito longa | **Em aberto** | O documento inteiro numa imagem só: memória e tamanho máximo. Não testado |
+| PDF de página muito longa | **Superado** (7.29) | O PDF passou a ser vetorial, do próprio motor: a página não é mais capturada em imagem |
 | Comentários desatualizados (`entrada.rs`, `plataforma.rs`, o `ui.rs` do glove-ui) e o `#[allow(unused_mut)]` duplicado no `motor.rs` | **Corrigido** | |
 
 Ficaram como estavam (baixos, sem efeito conhecido): o `wl_buffer` destruído ainda na
@@ -1834,6 +1835,74 @@ SlackBuild local está com `BUILD=2` por padrão).
 
 Nenhum arquivo do código mudou.
 
+### 7.29 O PDF vetorial nativo: o motor WPE remendado (`motor/wpewebkit`)
+
+O PDF do WPE era a imagem da página (7.4): sem texto selecionável, sem links e pesado. O
+WPE 2.54.3 não tem nenhum caminho de impressão (a `libWPEWebKit` só exporta
+`webkit_settings_*_print_backgrounds`), mas o código do WebKit tem quase tudo: a paginação
+com o CSS de impressão (`PrintContext`, `WebPage::beginPrinting`/`computePagesForPrinting`)
+compila no WPE, e o gerador de PDF do Skia (`SkPDF`) entra na `libskia` embutida. Faltava
+quem os chamasse: no WebKitGTK é a `WebPrintOperationGtk`, presa ao GTK só pelas opções.
+
+**O motor como submódulo.** O código do WPE 2.54.3 (o tarball de wpewebkit.org, conferido
+pela soma) virou o submódulo `motor/wpewebkit` (`darkstarfire/wpewebkit`): o commit
+`d3f1c4c` é o tarball intacto, e a branch `jangada-impressao-pdf` leva os remendos:
+- `WebPrintOperationWPE` (`WebProcess/WebPage/wpe/`): as páginas do `PrintContext` num
+  `SkPictureRecorder` cada, e o PDF pelo `SkPDF::MakeDocument`, com papel, margens e escala
+  do `PrintInfo` (que ganhou `paperSize` e `PrintMode` no WPE, sem tipos do GTK). Pela API,
+  uma página por *idle*; no `window.print()`, todas de uma vez (o processo da página está
+  parado na mensagem síncrona, e um laço aninhado travaria os dois lados). A resposta sai
+  sempre, também com erro quando a operação é destruída antes do fim. As margens do `@page`
+  valem no desenho, como já valiam na paginação. (Dois defeitos da classe do GTK não vieram:
+  o `m_pages.clear()` depois de a operação ser destruída, e o fuso dos metadados
+  multiplicado por 60 em vez de dividido.)
+- As guardas de `PLATFORM(GTK)` da impressão (`DrawPagesForPrinting`, `WebPage`,
+  `WebPageProxy`, os erros `WEBKIT_PRINT_ERROR`) passaram a `GTK || WPE`.
+- A API: `webkit_web_view_print_to_pdf()`/`_finish()` (o PDF em `GBytes`, sem cópia; uma
+  operação por vista; cancelável) e o sinal `WebKitWebView::print` para o `window.print()`:
+  a página espera os PDFs que os *handlers* começam e imprime o frame que chamou.
+- O Skia: `SK_PDF_USE_HARFBUZZ_SUBSET` com a `harfbuzz-subset` (o componente `Subset` no
+  `FindHarfBuzz.cmake`, exigido no WPE): sem ele o PDF levava as fontes inteiras.
+  `GraphicsContextSkia` ganhou os links (`setURLForRect`, `setDestinationForRect`,
+  `addDestinationAtPoint`, `supportsInternalLinks` pelo `SkAnnotation`), que eram vazios
+  também no WebKitGTK; só http(s), `mailto:`, ftp e `tel:`, nunca `javascript:`.
+- As fotos: `fEncodingQuality` 85 no `SkPDF`: imagens opacas em JPEG, as com transparência
+  em `Flate` com a máscara.
+- O WebRTC: `ENABLE_WEB_RTC` ligado por padrão no WPE, e as câmeras pelo portal e o
+  PipeWire (o `PipeWireCaptureDeviceManager` devolvia a lista vazia no WPE).
+
+**A Jangada** (`src/wpe/imprimir.rs`): Salvar como PDF, Ctrl+P e o `window.print()` (pelo
+sinal `print`, em qualquer frame) passam pela API, procurada no motor carregado (`dlsym`).
+A operação começa na hora (dentro do sinal, o PDF pega o que a página preparou no
+`beforeprint`); o arquivo é gravado numa thread à parte, primeiro com outro nome, e só se
+for um PDF inteiro; um PDF por vez. O de imprimir fica em `$XDG_RUNTIME_DIR/jangada`
+(também na janela privada) e sai quando a folha Imprimir fecha; os restos de Jangadas
+fechadas saem ao abrir. Uma aba que mostra um PDF (o PDF.js do motor) salva e imprime o
+arquivo original (`webkit_web_resource_get_data`), também num motor sem o remendo. Num WPE
+sem o remendo, imprimir uma página dá o aviso "Este motor WPE não gera PDF (falta o remendo
+de impressão)", nunca um PDF de imagem. Saíram o `wpe/pdf.rs` e a dependência
+`miniz_oxide`.
+
+**O CI**: o `ci/motor-slackware.sh` compila o WPE do submódulo (busca-o se faltar, confere
+a versão, recusa mudanças fora de um commit, confere a `harfbuzz-subset`) numa pasta
+temporária, fora da árvore; o commit do submódulo entra na marca do motor e na chave do
+cache dos workflows. O `SOURCE` dos pacotes aponta o código exato do motor modificado
+(LGPL). O Arch continua com o `wpewebkit` do sistema, sem o remendo.
+
+**Conferido** (com o motor compilado aqui, instalado à parte): um teste sem tela (a WPE
+Platform *headless*) pela API e pelo `window.print()`: PDF A4 sem imagem de página,
+`pdffonts` com todas as fontes embutidas em subconjunto e com Unicode (inclusive CJK e
+emoji), o texto extraível, o `@media print` aplicado, o texto do `beforeprint` no PDF e o
+`@page` nas margens; links `/URI` (http, `mailto:`) e a âncora interna como `/Dest` para a
+folha certa; o PDF aberto numa aba igual ao arquivo (`cmp`). Pela Jangada, em páginas
+reais: br-linux.org de 3,36 MB para 0,73 MB (as imagens de 3,09 MB para 0,40 MB) com 189
+links; a página do uBlock de 184 KB para 123 KB com 26 links; os links clicados funcionam.
+A Jangada com o motor WPE compila sem avisos e passa nos testes (81).
+
+**Limites que ficam:** sites sem CSS de impressão que espremem a coluna na largura da folha
+(o br-linux.org dá 43 folhas); linhas cortadas entre folhas dentro de *flex* e *grid* (a
+fragmentação do WebKit); a câmera sem PipeWire (direto pelo V4L2) ficou para depois.
+
 ### O que falta para trocar o motor padrão
 1. Na sessão do Glove com a tela acesa, o que ainda não foi conferido com a mão:
    - a alça de redimensionar do canto (7.16);
@@ -1871,9 +1940,11 @@ Nenhum arquivo do código mudou.
      têm o WPE 2.54 com a WPE Platform;
    - o WebRTC do motor do pacote (7.25) conferido de verdade: a compilação no CI e uma
      chamada com a libnice, sem a caixa de areia;
-   - a câmera no WPE (7.28): o WebKit 2.54 não lista câmera nenhuma no WPE; vem com a
-     próxima versão estável (ou, só no motor do pacote, trazendo a correção do WebKit
-     atual: a decidir). Nos dois motores, ela pede o PipeWire e o portal de câmera.
+   - a câmera no WPE (7.28): o motor remendado (`motor/wpewebkit`, 7.29) lista as câmeras
+     pelo portal e o PipeWire, como o WebKitGTK; falta conferir numa sessão com PipeWire.
+     No WPE do sistema, ela vem com a próxima versão estável;
+   - os pacotes com o motor do submódulo `motor/wpewebkit` (7.29): a compilação no CI
+     (Debian, Fedora e Slackware) ainda não rodou.
 
 ## 1. Estado do Git
 
@@ -1951,6 +2022,7 @@ Commits do porte, do mais antigo ao mais novo, todos com o autor `darkstarfire`:
 | `5f96835` | O flick nas miniaturas dos relacionados do YouTube: no WPE, cada quadro redesenha o buffer inteiro (`UseDamagingInformationForCompositing` desligado) (7.27) |
 | `72e358e` | O flick do 7.27 conferido no Glove: 67 s de gravação sem nenhum flick |
 | (o seguinte) | A câmera e os erros de DTLS/SRTP: o WebKit 2.54 não lista câmeras no WPE, e o plugin `srtp` que uma atualização do sistema tirou (7.28) |
+| branch `jangada-WPEWebKit-pdf-vetorial` | O PDF vetorial nativo: o WPE 2.54.3 como submódulo `motor/wpewebkit` (`darkstarfire/wpewebkit`, branch `jangada-impressao-pdf`) com o remendo de impressão, a Jangada usando a API dele (`src/wpe/imprimir.rs`) e o CI compilando o motor do submódulo (7.29) |
 
 A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
 
@@ -1976,7 +2048,8 @@ A branch local `backup/port-wpe-antes-do-autor` já foi apagada.
   janela (`Lugar`), entrada, área de transferência, `<select>`, escolher arquivo, ícone,
   cor de fundo, PDF, inspetor, a GLib no laço (`LacoGlib`).
 - `src/wpe/`: `plataforma.rs` (`GloveDisplay`, `GloveView`, `GloveIme`, `GloveToplevel`),
-  `gpu.rs` (DMA-BUF), `entrada.rs` (eventos do glove-ui → WPE), `pdf.rs` (PDF A4).
+  `gpu.rs` (DMA-BUF), `entrada.rs` (eventos do glove-ui → WPE), `imprimir.rs` (o PDF
+  vetorial do motor remendado, 7.29; antes `pdf.rs`, o PDF de imagens).
 - `src/main.rs`, `ponte.rs`, `escudos.rs`, `arquivos.rs`, `ajustes.rs`, `torrent.rs`,
   `extensoes.rs`, `senhas.rs`, `chaveiro.rs`, `importar.rs` e `inicio.rs` entram nos dois
   binários. O `jangada-wpe` de teste saiu: o `jangada` com `--features motor-wpe` é o
@@ -2064,7 +2137,7 @@ Legenda:
 | Notificações da página | **Feito** | `connect_show_notification` |
 | Processo da página caiu (recuperar) | **Feito** | `connect_web_process_terminated` |
 | Código-fonte (Ctrl+U) | **Feito** | `motor::codigo_fonte` |
-| Imprimir / salvar PDF (Ctrl+P, `window.print()`) | **Pronto** | `src/wpe/pdf.rs`: folhas A4 montadas em faixas. Uma captura só até 64 MB de pixels; acima disso, tela por tela (com os fixos só na primeira), memória limitada (7.4). O texto do PDF não é selecionável (é imagem; o WPE não tem `PrintOperation`). `window.print()` vira mensagem à Jangada |
+| Imprimir / salvar PDF (Ctrl+P, `window.print()`) | **Pronto no motor remendado** | `src/wpe/imprimir.rs` com o motor do submódulo `motor/wpewebkit` (7.29): PDF vetorial A4, texto selecionável, fontes em subconjunto, links clicáveis, fotos em JPEG, `@media print`/`@page`; o `window.print()` de qualquer frame pelo sinal `print`. Uma aba com PDF (PDF.js) salva e imprime o arquivo original. No WPE do sistema (sem o remendo), imprimir uma página dá erro explícito |
 | Ferramentas do desenvolvedor (Ctrl+Shift+I) | **Parcial** | Inspetor remoto numa aba. A página não se registra nele com o sandbox ligado (o D-Bus é bloqueado) |
 | Buffer recusado pela GPU durante o uso | **Feito** | O formato recusado sai da lista e o motor passa ao próximo, pela GPU (conferido com a recusa simulada). Na terceira, pela CPU: funciona onde o driver mapeia o buffer (Mesa, não conferido). Onde ele não mapeia (a NVIDIA), a decisão do 7.22: sem nova tentativa, o motor para, o log diz uma vez e a área da página mostra o aviso para abrir com `JANGADA_WPE_SHM=1` ou `JANGADA_NO_GPU=1` (antes: uns 1100 quadros perdidos por segundo, com a página em branco) |
 
@@ -2099,7 +2172,7 @@ Legenda:
 | Vídeo | **Pronto** | O YouTube toca; em Full HD (1080p) conferido no Glove em 2/12 (7.14). Medido sem tela: 47% de CPU no `WPEWebProcess`. Avançar o vídeo parava por atestado negado (a página não via mouse), corrigido em 7.18 e conferido no Glove em 3/12 |
 | Áudio, MSE, EME | **Em aberto** | GStreamer ligado ao `libWPEWebKit`; não testados |
 | WebRTC (`RTCPeerConnection`) | **Pronto no motor do sistema; ligado no pacote, sem conferir** | No WPE desta máquina (pacote `-3`, com a librice), duas conexões na mesma página trocam vídeo VP8 e o canal de dados, como no WebKitGTK (7.24). O motor do pacote passou a sair com o WebRTC (7.25): o ICE pela libnice do Slackware (sem a caixa de areia), a libsrtp2 e o plugin `srtp` junto no motor (`ci/srtp-motor.sh`); a receita do SRTP e o CMake conferidos aqui, a compilação inteira e uma chamada com ele não. Limite do GStreamer, igual nos dois motores: com a política padrão (`balanced`), vídeo e dados juntos não conectam; com `max-bundle` (a dos sites de chamada), sim. Falta uma chamada real com câmera e microfone no Glove |
-| Câmera (`getUserMedia` com vídeo) | **Bloqueado no WPE 2.54; WebKitGTK depende do PipeWire** | O WebKit 2.54 só lista câmeras pelo portal e o PipeWire, e no WPE esse caminho está desligado no código (`OverconstrainedError`). Já saiu no WebKit atual: vem com a próxima versão estável. Nos dois motores, pede o PipeWire e o portal de câmera (7.28) |
+| Câmera (`getUserMedia` com vídeo) | **Ligada no motor remendado, sem conferir; bloqueada no WPE do sistema** | O WebKit 2.54 só lista câmeras pelo portal e o PipeWire, e no WPE esse caminho estava desligado no código (`OverconstrainedError`). O motor do submódulo `motor/wpewebkit` o liga, como no WebKitGTK (7.29); no WPE do sistema, vem com a próxima versão estável. Nos dois motores, pede o PipeWire e o portal de câmera (7.28); sem eles, sem câmera (a câmera direta pelo V4L2 ficou para depois) |
 | Corretor ortográfico (pt_BR, en_US) | **Feito** | O WPE do sistema liga o `enchant-2` |
 
 ### 4.4 Interface e composição com o glove-ui

@@ -12,6 +12,8 @@ apt-get update
 # O que o WPE WebKit pede para compilar (o Build-Depends do wpewebkit do Debian, sem a API
 # antiga, mais o que a 2.54 pede a mais: libhyphen e enchant), o WebRTC (OpenSSL, o
 # gst-plugins-bad), e o da Jangada (o clang: o bindgen do xkbcommon-sys, no motor WPE).
+# O motor é o do submódulo motor/wpewebkit (o git o busca, se faltar); a harfbuzz-subset
+# do PDF vetorial vem no libharfbuzz-dev.
 apt-get install -y --no-install-recommends build-essential pkg-config cmake ninja-build \
     gperf unifdef ruby perl python3 ca-certificates curl git xz-utils patchelf dpkg-dev \
     binutils fontconfig fonts-dejavu-core clang libclang-dev \

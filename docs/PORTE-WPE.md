@@ -360,7 +360,7 @@ libepoxy, libgbm/libdrm (DMA-BUF), libxkbcommon, Skia (embutido no WebKit 2.46+)
 | Buscar na página | `FindController` | igual | ✅ |
 | Downloads | `Download` + sinais | iguais | ✅ |
 | Copiar imagem | `gdk::Texture::from_filename` + clipboard GTK | decodificar com o glove-ui (`zune-jpeg`, `image-webp`, PNG) + `wl_data_device` | 🔧 |
-| Imprimir / salvar PDF | `PrintOperation` + `gtk::PrintSettings` | **não existe no WPE** | ⚠️ (alternativa: `glove_ui::print` sobre `snapshot`, ou `window.print()` desligado) |
+| Imprimir / salvar PDF | `PrintOperation` + `gtk::PrintSettings` | **não existe no WPE 2.54**: o motor remendado da Jangada (`motor/wpewebkit`) acrescenta `webkit_web_view_print_to_pdf` e o sinal `print` (`wpe/imprimir.rs`) | ✅ no motor remendado (PDF vetorial) / ⚠️ no WPE do sistema (erro explícito) |
 | Ferramentas do desenvolvedor | `inspector().show()` | `toggle_inspector()` + inspetor remoto (`WEBKIT_INSPECTOR_HTTP_SERVER`) | 🔧 |
 | Código-fonte | `main_resource().data()` | igual | ✅ |
 | Zoom | `set_zoom_level` | igual | ✅ |
@@ -457,8 +457,14 @@ param num `compile_error!` do `main.rs`.
     (um arquivo por vez).
   - o ícone do site: `page-icons` (o WPE não tem `favicon`); a cor de fundo: `WebKitColor`
     pela ffi.
-  - imprimir e PDF: o `snapshot` do documento inteiro vira um PDF A4 (`wpe/pdf.rs`); o
-    `window.print()` da página é trocado por uma mensagem à Jangada.
+  - imprimir e PDF (`wpe/imprimir.rs`, RELATORIO-PARIDADE-WPE.md, 7.29): o PDF vetorial do
+    próprio motor, pela API que o remendo de `motor/wpewebkit` acrescenta
+    (`webkit_web_view_print_to_pdf`, procurada no motor carregado com `dlsym`): texto e
+    fontes de verdade (em subconjunto, `harfbuzz-subset`), links clicáveis, fotos em JPEG,
+    `@media print` e `@page`. O `window.print()` de qualquer frame chega pelo sinal `print`
+    do motor, e a página espera o PDF. Uma aba que mostra um PDF (o visualizador PDF.js)
+    salva e imprime o arquivo original. Num WPE sem o remendo (o da distribuição), imprimir
+    dá um erro explícito; o gerador antigo, de imagens (`wpe/pdf.rs`), saiu.
   - inspetor: só o remoto (`WEBKIT_INSPECTOR_HTTP_SERVER`, ligado ao abrir se as
     Ferramentas do Desenvolvedor estiverem ligadas), aberto numa aba; o sandbox do WebKit
     impede o processo da página de se registrar nele (ver o relatório, 4.1).

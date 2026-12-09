@@ -1906,9 +1906,12 @@ fn para_arquivo(view: &WebView, destino: &Path, imprimir: bool) {
     op.print();
 }
 
+/// O PDF vetorial do motor remendado (`wpe/imprimir.rs`): para imprimir ele fica na
+/// memória (`$XDG_RUNTIME_DIR`), não em `destino`.
 #[cfg(feature = "motor-wpe")]
 fn para_arquivo(view: &WebView, destino: &Path, imprimir: bool) {
-    plataforma::para_pdf(view, destino, imprimir);
+    use crate::imprimir::{gerar, Destino};
+    gerar(view, if imprimir { Destino::Imprimir } else { Destino::Salvar(destino.to_path_buf()) });
 }
 
 /// Salva a página como PDF na pasta Downloads.

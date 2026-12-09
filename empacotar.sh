@@ -54,11 +54,12 @@ sed -e "s/@VERSAO@/$v/" -e "s/@TAMANHO@/$size/" -e "s/@MOTOR@/$motor_deps/" -e '
 if [ "$motor" = wpe ] && [ -d "$motor_pasta" ]; then
     cat >> "$raiz/DEBIAN/control" <<'DESC'
 Description: Jangada, the Glove OS web browser (WPE WebKit engine)
- The browser of the Glove desktop: the WPE WebKit engine (built from the code published
- at wpewebkit.org and shipped in /usr/lib/jangada/motor) with Glove's own window, tabs,
- address bar and pages (start page, errors), in the classic or the modern look. The GPU
- draws the pages; video codecs come from GStreamer (H.264 included). Ad and tracker
- shields, private windows, passwords in the system keyring, extensions.
+ The browser of the Glove desktop: the WPE WebKit engine (wpewebkit.org with Jangada's
+ patches, github.com/darkstarfire/wpewebkit, shipped in /usr/lib/jangada/motor) with
+ Glove's own window, tabs, address bar and pages (start page, errors), in the classic or
+ the modern look. The GPU draws the pages; video codecs come from GStreamer (H.264
+ included). Ad and tracker shields, private windows, passwords in the system keyring,
+ extensions. Printing and Save as PDF make vector PDFs with selectable text and links.
 DESC
 elif [ "$motor" = wpe ]; then
     cat >> "$raiz/DEBIAN/control" <<'DESC'

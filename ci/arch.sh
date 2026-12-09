@@ -1,6 +1,9 @@
 #!/bin/sh
 # Compila a Jangada com o motor WPE e gera o pacote do Arch (.pkg.tar.zst) num contêiner
-# Arch. O Arch tem o WPE WebKit 2.54 com a WPE Platform (wpewebkit): o pacote depende dele.
+# Arch. O Arch tem o WPE WebKit 2.54 com a WPE Platform (wpewebkit): o pacote depende dele,
+# e não leva o motor do submódulo motor/wpewebkit. Sem os remendos da Jangada, imprimir e
+# salvar uma página em PDF dão um erro explícito (wpe/imprimir.rs); salvar ou imprimir um
+# PDF aberto numa aba (o arquivo original) funciona.
 set -e
 cd "$(dirname "$0")/.."
 . ci/comum.sh

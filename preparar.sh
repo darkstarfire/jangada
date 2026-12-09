@@ -81,7 +81,13 @@ DESK
 cp README.md "$tmp/usr/share/doc/jangada/"
 site=https://webkitgtk.org/
 [ "$tipo" = wpe ] && site=https://wpewebkit.org/
-if [ -n "$JANGADA_MOTOR" ]; then
+if [ -n "$JANGADA_MOTOR" ] && [ "$tipo" = wpe ]; then
+    # O motor WPE que vai junto é o do submódulo motor/wpewebkit: o WPE publicado com os
+    # remendos da Jangada. O código exato é o do commit gravado na marca do motor (VERSAO:
+    # wpe-VERSÃO-COMMIT), como a LGPL pede para uma biblioteca modificada.
+    commit_motor=$(sed -n 's/^wpe-[0-9.]*-\([0-9a-f]*\)$/\1/p' "$JANGADA_MOTOR/VERSAO" 2>/dev/null)
+    printf 'Jangada %s: motor %s (LGPL-2.1, em /usr/lib/jangada/motor), compilado do código de\nhttps://github.com/darkstarfire/wpewebkit (commit %s): o WPE WebKit de %s\ncom os remendos da Jangada (impressão em PDF vetorial, WebRTC).\n' "$v" "${motor_nome% *}" "${commit_motor:-desconhecido}" "$site" > "$tmp/usr/share/doc/jangada/SOURCE"
+elif [ -n "$JANGADA_MOTOR" ]; then
     printf 'Jangada %s: motor %s (LGPL-2.1, compilado do código de %s, em /usr/lib/jangada/motor).\n' "$v" "${motor_nome% *}" "$site" > "$tmp/usr/share/doc/jangada/SOURCE"
 else
     printf 'Jangada %s: motor %s do sistema (LGPL-2.1, %s).\n' "$v" "${motor_nome% *}" "$site" > "$tmp/usr/share/doc/jangada/SOURCE"
