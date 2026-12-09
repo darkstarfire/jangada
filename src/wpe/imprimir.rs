@@ -103,18 +103,45 @@ pub fn limpar_restos() {
     });
 }
 
+/// A aba mostra um PDF (o visualizador do motor): o recurso principal dela.
+fn pdf_da_aba(view: &WebView) -> Option<wk::WebResource> {
+    let recurso = view.main_resource()?;
+    let tipo = recurso.response()?.mime_type()?;
+    matches!(tipo.as_str(), "application/pdf" | "application/x-pdf").then_some(recurso)
+}
+
+/// A mensagem de falha de cada destino.
+fn falhou(d: &Destino) -> String {
+    match d {
+        Destino::Imprimir => glove_config::tr!("Não foi possível preparar a impressão."),
+        Destino::Salvar(_) => glove_config::tr!("Não foi possível salvar o PDF."),
+    }
+    .to_string()
+}
+
 /// Gera o PDF da página de `view` para `destino`. Começa a operação já (dentro do sinal
 /// `print`, o motor imprime o frame que chamou `window.print()`, com a página como ela
 /// se preparou para imprimir); o resultado chega depois, como aviso ou como a folha
 /// Imprimir. Devolve se a operação começou.
+///
+/// Se a aba mostra um PDF, vão os bytes do arquivo original (nunca uma reimpressão do
+/// visualizador), também pelo botão de imprimir do visualizador.
 pub fn gerar(view: &WebView, destino: Destino) -> bool {
-    let falhou = |d: &Destino| {
-        let msg = match d {
-            Destino::Imprimir => glove_config::tr!("Não foi possível preparar a impressão."),
-            Destino::Salvar(_) => glove_config::tr!("Não foi possível salvar o PDF."),
-        };
-        msg.to_string()
-    };
+    if let Some(recurso) = pdf_da_aba(view) {
+        if GERANDO.get() {
+            aviso(glove_config::tr!("Já há um PDF sendo preparado.").to_string());
+            return false;
+        }
+        GERANDO.set(true);
+        recurso.data(None::<&gio::Cancellable>, move |r| match r {
+            Ok(bytes) => gravar(glib::Bytes::from_owned(bytes), destino),
+            Err(e) => {
+                GERANDO.set(false);
+                aviso(format!("{} {}", falhou(&destino), e.message()));
+            }
+        });
+        return true;
+    }
     let Some((comecar, _)) = api() else {
         aviso(format!("{} {}", falhou(&destino), glove_config::tr!("Este motor WPE não gera PDF (falta o remendo de impressão).")));
         return false;
@@ -198,7 +225,11 @@ fn gravar(pdf: glib::Bytes, destino: Destino) {
 
 /// Confere que é um PDF e grava em `caminho` sem nunca deixar um arquivo pela metade.
 fn gravar_arquivo(pdf: &[u8], caminho: &Path) -> Result<(), String> {
-    if !pdf.starts_with(b"%PDF-") || !pdf.windows(5).rev().take(64).any(|w| w == b"%%EOF") {
+    // O cabeçalho nos primeiros 1024 bytes e o %%EOF nos últimos 1024 (a especificação
+    // permite bytes antes do cabeçalho e depois do fim, que PDFs reais às vezes têm).
+    let inicio = &pdf[..pdf.len().min(1024)];
+    let fim = &pdf[pdf.len().saturating_sub(1024)..];
+    if !inicio.windows(5).any(|w| w == b"%PDF-") || !fim.windows(5).any(|w| w == b"%%EOF") {
         return Err(glove_config::tr!("O motor devolveu um PDF inválido.").to_string());
     }
     let pasta = caminho.parent().ok_or("sem pasta")?;
@@ -244,6 +275,11 @@ mod testes {
         let arq = pasta.join("a.pdf");
         assert!(gravar_arquivo(b"nao e pdf", &arq).is_err());
         assert!(gravar_arquivo(b"%PDF-1.4\nsem fim", &arq).is_err());
+        // Um PDF real com bytes antes do cabeçalho e depois do fim.
+        let mut real = b"\xef\xbb\xbf".to_vec();
+        real.extend_from_slice(b"%PDF-1.7\n1 0 obj\nendobj\n%%EOF\n");
+        real.extend_from_slice(&[b'\n'; 200]);
+        gravar_arquivo(&real, &pasta.join("real.pdf")).unwrap();
         assert!(!arq.exists());
         gravar_arquivo(b"%PDF-1.4\n1 0 obj\nendobj\n%%EOF\n", &arq).unwrap();
         assert!(arq.exists());
