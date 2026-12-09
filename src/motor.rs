@@ -1497,19 +1497,34 @@ pub fn copiar_imagem(view: &WebView, uri: &str) {
 fn copiar_download(d: &Download) {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!("jangada-imagem-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    // Each copy in a folder of its own, so the file keeps the image's own name (pasted in
+    // the Files, it arrives as "foto.jpg", not as a temporary name with no extension).
+    let pasta = pasta_das_copias().join(format!("{}-{n}", std::process::id()));
+    let _ = std::fs::create_dir_all(&pasta);
+    let uri = d.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
+    let destino: Rc<RefCell<PathBuf>> = Rc::new(RefCell::new(pasta.join(nome_da_imagem(&uri, ""))));
     d.set_allow_overwrite(true);
-    let dest = tmp.clone();
-    d.connect_decide_destination(move |d, _| {
-        d.set_destination(&dest.to_string_lossy());
-        true
-    });
-    let dest = tmp.clone();
+    {
+        let (destino, pasta) = (destino.clone(), pasta.clone());
+        d.connect_decide_destination(move |d, sugerido| {
+            let nome = if sugerido.is_empty() { nome_da_imagem(&uri, "") } else { nome_da_imagem(sugerido, "") };
+            let caminho = pasta.join(nome);
+            d.set_destination(&caminho.to_string_lossy());
+            *destino.borrow_mut() = caminho;
+            true
+        });
+    }
+    let dest = destino.clone();
     d.connect_finished(move |d| {
+        let mime = d.response().and_then(|r| r.mime_type()).map(|m| m.to_string()).unwrap_or_default();
+        let mut dest = dest.borrow().clone();
+        // No extension (or the wrong one) in the name: the one of the type the site sent.
+        let certo = dest.with_file_name(nome_da_imagem(&dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &mime));
+        if certo != dest && std::fs::rename(&dest, &certo).is_ok() {
+            dest = certo;
+        }
         #[cfg(feature = "motor-gtk")]
         let ok = {
-            let mime = d.response().and_then(|r| r.mime_type()).map(|m| m.to_string()).unwrap_or_default();
             // Qualquer formato que o GTK abre (JPEG, WebP, GIF…) vira PNG, que todo app cola.
             let png = gdk::Texture::from_filename(&dest).ok().map(|t| t.save_to_png_bytes().to_vec());
             let ok = match png {
@@ -1522,18 +1537,87 @@ fn copiar_download(d: &Download) {
         // No WPE, a área de transferência do glove-ui oferece o arquivo e a imagem em PNG
         // (o arquivo fica: quem colar ainda vai lê-lo).
         #[cfg(feature = "motor-wpe")]
-        let ok = {
-            let _ = d;
-            plataforma::copiar_arquivo_de_imagem(&dest)
-        };
+        let ok = plataforma::copiar_arquivo_de_imagem(&dest);
         AVISOS.with(|a| a.borrow_mut().push(if ok { glove_config::tr!("Imagem copiada").to_string() } else { glove_config::tr!("Não foi possível copiar a imagem").to_string() }));
         redesenhar();
     });
     d.connect_failed(move |_, _| {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_dir_all(&pasta);
         AVISOS.with(|a| a.borrow_mut().push(glove_config::tr!("Não foi possível copiar a imagem").to_string()));
         redesenhar();
     });
+}
+
+/// Where "Copiar Imagem" keeps the images it copies (whoever pastes reads the file later).
+/// Copies of before the last few are removed.
+fn pasta_das_copias() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("jangada-copiadas");
+    if let Ok(rd) = std::fs::read_dir(&base) {
+        let mut velhas: Vec<(std::time::SystemTime, PathBuf)> = rd.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+        velhas.sort();
+        let sobra = velhas.len().saturating_sub(10);
+        for (_, p) in velhas.into_iter().take(sobra) {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+    base
+}
+
+/// The name of a copied image: the last part of its address (or the name the site gave),
+/// with the extension of its type (`mime`, when known).
+fn nome_da_imagem(origem: &str, mime: &str) -> String {
+    const IMAGENS: [&str; 9] = ["png", "jpg", "jpeg", "webp", "gif", "svg", "avif", "bmp", "ico"];
+    let sem_consulta = origem.split(['?', '#']).next().unwrap_or("");
+    // Only the path counts (the site's name is not the image's).
+    let caminho = match sem_consulta.split_once("://") {
+        Some((_, resto)) => resto.split_once('/').map_or("", |(_, c)| c),
+        None => sem_consulta,
+    };
+    let ultimo = if origem.starts_with("data:") { "" } else { caminho.trim_end_matches('/').rsplit('/').next().unwrap_or("") };
+    let limpo: String = sem_porcento(ultimo).chars().filter(|c| !c.is_control() && *c != '/' && *c != '\\').collect();
+    let limpo = limpo.trim().trim_start_matches('.');
+    let (base, ext) = match limpo.rsplit_once('.') {
+        Some((b, e)) if !b.is_empty() && IMAGENS.contains(&e.to_ascii_lowercase().as_str()) => (b, e.to_ascii_lowercase()),
+        _ => (limpo, String::new()),
+    };
+    let base: String = if base.is_empty() { glove_config::tr!("imagem").to_string() } else { base.chars().take(120).collect() };
+    let do_tipo = match mime.split(';').next().unwrap_or("").trim() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" | "image/pjpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/svg+xml" => "svg",
+        "image/avif" => "avif",
+        "image/bmp" => "bmp",
+        "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
+        _ => "",
+    };
+    let ext = match do_tipo {
+        "" => ext,
+        // "jpeg" and "jpg" are the same type: the name keeps the one it had.
+        "jpg" if ext == "jpeg" => ext,
+        t => t.to_string(),
+    };
+    if ext.is_empty() { base } else { format!("{base}.{ext}") }
+}
+
+/// `%20` and friends back to the letters (the name of the file, from its address).
+fn sem_porcento(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Põe os bytes na área de transferência, com o tipo dado.
@@ -2010,6 +2094,17 @@ impl crate::motor_comum::PaginaWeb for WebView {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn nome_da_imagem_copiada() {
+        assert_eq!(nome_da_imagem("https://x.com/fotos/praia%20bonita.JPG?w=800", ""), "praia bonita.jpg");
+        assert_eq!(nome_da_imagem("https://x.com/img/12345", "image/webp"), "12345.webp");
+        assert_eq!(nome_da_imagem("foto.jpeg", "image/jpeg"), "foto.jpeg");
+        assert_eq!(nome_da_imagem("foto.png", "image/jpeg"), "foto.jpg");
+        assert_eq!(nome_da_imagem("https://x.com/a%2Fb.png", ""), "ab.png");
+        assert_eq!(nome_da_imagem("data:image/png;base64,AAAA", "image/png"), format!("{}.png", glove_config::tr!("imagem")));
+        assert_eq!(nome_da_imagem("https://x.com/", ""), glove_config::tr!("imagem").to_string());
+    }
 
     /// O canal de mensagens não segura a página: fechada a aba, ela sai da memória (antes,
     /// cada aba fechada deixava a página e o último quadro vivos).
