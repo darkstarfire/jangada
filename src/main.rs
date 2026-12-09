@@ -1275,6 +1275,8 @@ impl Navegador {
             if self.barra_foco && ui.keys().iter().any(|k| k.key == glove_ui::ui::Key::Escape) {
                 self.barra_foco = false;
                 self.focar_pagina = true;
+                // The Esc closed the field; the page does not get it too.
+                self.teclas_da_barra = true;
             }
             if enter || self.barra_foco {
                 self.teclas_da_barra = true;
@@ -2975,6 +2977,14 @@ impl Navegador {
 }
 
 /// A cor do texto comum (escura; o tema escuro clareia sozinho).
+/// An icon's outline in its own color: the dark theme's swap of thin grey lines (the
+/// borders of lists and fields go dark) would turn the suggestions' icons black.
+fn traco_icone(ui: &mut Ui, path: Option<tiny_skia::Path>, cor: Color, largura: f32) {
+    let remap = std::mem::replace(&mut ui.c.dark_remap, false);
+    ui.c.stroke(path, &solid(cor), largura);
+    ui.c.dark_remap = remap;
+}
+
 fn tinta() -> Color {
     rgba(30, 30, 34, 255)
 }
@@ -3347,7 +3357,14 @@ impl Navegador {
     /// search (with the little clock) or Limpar.
     fn linha_do_foco(&self, ui: &mut Ui, linha: Rect, i: usize, titulo: &str, url: &str, ativa: bool) {
         let tipo = self.sugestoes_tipo.get(i).copied().unwrap_or(Sug::Site);
-        let cinza = if ativa { Color::WHITE } else { rgba(130, 130, 136, 255) };
+        // The icons (globe, clock): off-white in the dark theme, to stand out from the list.
+        let cinza = if ativa {
+            Color::WHITE
+        } else if ui.theme.dark {
+            rgba(228, 226, 220, 255)
+        } else {
+            rgba(130, 130, 136, 255)
+        };
         let cor = if ativa { Color::WHITE } else { tinta() };
         let x = linha.x + 8.0;
         let base = linha.y + 16.0;
@@ -3366,9 +3383,7 @@ impl Navegador {
                 pb.move_to(cx, cy - 3.0);
                 pb.line_to(cx, cy);
                 pb.line_to(cx + 2.5, cy + 1.5);
-                if let Some(p) = pb.finish() {
-                    ui.c.stroke(Some(p), &solid(cinza), 1.2);
-                }
+                traco_icone(ui, pb.finish(), cinza, 1.2);
                 let t = ui.fonts.ellipsize(titulo, 12.0, false, linha.w - 36.0);
                 ui.fonts.draw(ui.c, &t, x + 20.0, base, 12.0, false, cor);
             }
@@ -3387,9 +3402,7 @@ impl Navegador {
                         pb.push_oval(tiny_skia::Rect::from_xywh(cx - 2.5, cy - 6.0, 5.0, 12.0).unwrap());
                         pb.move_to(cx - 6.0, cy);
                         pb.line_to(cx + 6.0, cy);
-                        if let Some(p) = pb.finish() {
-                            ui.c.stroke(Some(p), &solid(cinza), 1.1);
-                        }
+                        traco_icone(ui, pb.finish(), cinza, 1.1);
                     }
                 }
                 let tx = x + 20.0;
@@ -4112,10 +4125,10 @@ impl App for Navegador {
         if ui.native_focus() {
             self.barra_foco = false;
         }
-        #[cfg(feature = "motor-wpe")]
-        if ui.mouse_pressed() && self.area.contains(ui.pointer()) && !self.sugestao_area.is_some_and(|r| r.contains(ui.pointer())) {
-            self.barra_foco = false;
-        }
+        // A click on the page (WPE) is not handled here: the address field, drawn later in
+        // this frame, sees the click outside it and lets the keyboard go (its focus in the
+        // kit too). Clearing `barra_foco` here hid the field before that, and the kit kept
+        // the focus in it, unseen: the page got no keys until the field was clicked again.
         for a in ui.menu_actions().to_vec() {
             #[cfg(feature = "motor-wpe")]
             if let Some(i) = a.strip_prefix("lista-") {
@@ -4394,7 +4407,10 @@ impl App for Navegador {
             // extensões) fica com o mouse: o clique num item não atravessa para o site.
             let sobre_sugestao = self.sugestao_area.is_some_and(|r| r.contains(pos)) || self.painel_rect.is_some_and(|r| r.contains(pos));
             let pagina = self.aba().map(|a| a.p.clone());
-            let teclado = !ui.has_focus();
+            // The keys the address field (or the find bar) used this frame stay there: the
+            // Enter that loads the address also left the field, and went on to the page (a
+            // search field there sent its own text over the address just typed).
+            let teclado = !ui.has_focus() && !self.teclas_da_barra;
             if let Some(l) = self.lugar.as_mut() {
                 match na_popup {
                     Some((v, r)) => l.entrada(ui, Some(&v), None, r, teclado, &usadas),
