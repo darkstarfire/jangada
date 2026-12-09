@@ -4,10 +4,12 @@
 # Cada pacote é instalado e conferido ali mesmo (ci/*.sh): os programas têm de achar todas
 # as bibliotecas.
 #
-# O motor: o Arch tem o WPE 2.54 com a WPE Platform (o pacote depende dele); o Debian e o
-# Fedora não, e o motor é compilado aqui (ci/motor-slackware.sh: horas na primeira vez de
-# cada versão; depois vem do cache) e vai junto no pacote. Rodado à mão no master (sem
-# publicar), o workflow deixa o motor no cache do master, que as tags também leem.
+# O motor: o Arch tem o WPE 2.54 com a WPE Platform (o pacote depende dele, sem os remendos
+# da Jangada: imprimir em PDF dá erro explícito ali); o Debian e o Fedora não, e o motor é
+# compilado aqui do submódulo motor/wpewebkit (o WPE com os remendos da Jangada;
+# ci/motor-slackware.sh: horas na primeira vez de cada commit dele; depois vem do cache) e
+# vai junto no pacote. Rodado à mão no master (sem publicar), o workflow deixa o motor no
+# cache do master, que as tags também leem.
 name: Pacotes da Jangada
 
 on:
@@ -55,6 +57,12 @@ jobs:
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::Cargo.toml diz $v, mas a tag é $GITHUB_REF_NAME"; exit 1; }
 
+      # O commit do submódulo motor/wpewebkit (o código do motor WPE): entra na chave do
+      # cache, para um remendo novo do motor não pegar o motor velho do cache.
+      - name: O commit do motor (motor/wpewebkit)
+        id: fonte
+        run: echo "commit=$(git rev-parse HEAD:motor/wpewebkit)" >> "$GITHUB_OUTPUT"
+
       # O motor compilado fica guardado (só se compila de novo quando a receita dele muda).
       - name: Cache do motor
         id: motor
@@ -62,7 +70,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ matrix.motor }}
-          key: ${{ matrix.motor }}-wpe-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
+          key: ${{ matrix.motor }}-wpe-${{ steps.fonte.outputs.commit }}-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
 
       - name: Liberar espaço (o motor ocupa uns 20 GB compilando)
         if: matrix.motor != ''
@@ -80,7 +88,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ matrix.motor }}
-          key: ${{ matrix.motor }}-wpe-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
+          key: ${{ matrix.motor }}-wpe-${{ steps.fonte.outputs.commit }}-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
 
       - uses: actions/upload-artifact@v4
         with:

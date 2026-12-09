@@ -117,6 +117,12 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
+      # O commit do submódulo motor/wpewebkit (o código do motor WPE): entra na chave do
+      # cache, para um remendo novo do motor não pegar o motor velho do cache.
+      - name: O commit do motor (motor/wpewebkit)
+        id: fonte
+        run: echo "commit=$(git rev-parse HEAD:motor/wpewebkit)" >> "$GITHUB_OUTPUT"
+
       # Outro cache que o do motor WebKitGTK (slackware.yml): os dois têm a mesma receita,
       # mas não o mesmo motor.
       - name: Cache do motor WPE
@@ -124,7 +130,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: motor-slackware
-          key: motor-slackware-wpe-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
+          key: motor-slackware-wpe-${{ steps.fonte.outputs.commit }}-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
 
       - name: Liberar espaço (o motor ocupa uns 20 GB compilando)
         run: |
@@ -140,7 +146,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: motor-slackware
-          key: motor-slackware-wpe-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
+          key: motor-slackware-wpe-${{ steps.fonte.outputs.commit }}-${{ hashFiles('ci/motor-slackware.sh', 'ci/srtp-motor.sh') }}
 
       - uses: actions/upload-artifact@v4
         with:

@@ -9,7 +9,9 @@ cd "$(dirname "$0")/.."
 . ci/comum.sh
 # O que o WPE WebKit pede para compilar (o ruby com o rubygems: sem ele o ruby nem abre, e
 # os pacotes fracos não vêm), o WebRTC (OpenSSL, o gst-plugins-bad-free) e o
-# da Jangada (o clang: o bindgen do xkbcommon-sys, no motor WPE).
+# da Jangada (o clang: o bindgen do xkbcommon-sys, no motor WPE). O motor é o do submódulo
+# motor/wpewebkit (o git o busca, se faltar); a harfbuzz-subset do PDF vetorial vem no
+# harfbuzz-devel.
 dnf install -y --setopt=install_weak_deps=False \
     gcc gcc-c++ make cmake ninja-build gperf unifdef ruby rubygems perl python3 pkgconf-pkg-config \
     rpm-build curl ca-certificates findutils tar gzip which xz git patchelf clang clang-devel \

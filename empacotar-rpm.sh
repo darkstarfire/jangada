@@ -23,8 +23,8 @@ if [ "$motor" = wpe ] && [ -d "$motor_pasta" ]; then
     motor_nome="WPE WebKit"
     # Os plugins do GStreamer que o motor carrega ao rodar (o WebRTC: nice e o srtp do bad).
     motor_deps="gstreamer1-plugins-base libnice-gstreamer1"
-    motor_desc="the WPE WebKit engine (built from the code published at wpewebkit.org and
-shipped in /usr/lib/jangada/motor)"
+    motor_desc="the WPE WebKit engine (wpewebkit.org with Jangada's patches,
+github.com/darkstarfire/wpewebkit, shipped in /usr/lib/jangada/motor)"
     # Os nomes das bibliotecas do motor (libWPEWebKit-2.0, libsrtp2…), com o ponto escapado.
     nomes=$(find "$motor_pasta/lib" -name '*.so*' \( -type f -o -type l \) | sed -e 's|.*/||' -e 's/\.so.*//' | sort -u | sed 's/[.+]/\\\\&/g' | paste -sd'|' -)
     excluir="%global __requires_exclude ^($nomes)\\\\.so
